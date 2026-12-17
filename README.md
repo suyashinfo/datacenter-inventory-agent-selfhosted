@@ -283,6 +283,45 @@ Note: because the site may be public, never commit a real API key. The
 optional Roboflow key field is per-visitor and stored only in that
 visitor's browser.
 
+## Audit platform
+
+- **Review and approval:** every detection starts pending. Approve, edit
+  (type, U, vendor, model, serial, asset tag, hostname, room, rack) or
+  reject per item, or bulk-approve above a confidence threshold. Only
+  approved items form the saved inventory, the 3D twin and the report.
+  A draft toggle includes pending items and marks the report as draft.
+  Project export/import (JSON, metadata only, no images) resumes a
+  session; inventory and configuration persist in localStorage as
+  metadata only.
+- **3D Digital Twin:** hand-rolled canvas renderer (`assets/twin3d.js`,
+  no external library), rooms, rows and racks with devices placed by
+  Start U and Height U, free U visible, front/rear toggle, orbit, zoom,
+  pan and click-for-details.
+- **Baseline discrepancies:** import a customer baseline (Excel or CSV,
+  Devices layout). Matching runs by serial, asset tag, hostname, then
+  room, rack, U and type. The Discrepancies sheet lists missing, extra,
+  moved and field-mismatch items with a matched count.
+- **Accuracy KPIs:** import a manual-check file (or use approved items)
+  for per-field accuracy on U position, type, vendor, model and serial,
+  plus coverage, occupancy, labelled percentage, anomaly counts and
+  data-derived recommendations on the KPIs sheet. The Excel report is
+  one workbook: Summary, Devices, Space and capacity, Cabling,
+  Anomalies, Discrepancies, KPIs.
+- **Serial close-ups and barcode/QR:** set View to "Serial close-up";
+  the code is decoded with the browser BarcodeDetector where available
+  (graceful message otherwise) with label-text fallback, then attached
+  to a chosen device or set as the asset tag for the next capture.
+- **Platform configuration:** editable device catalogue (category,
+  default height, colour), labelling conventions (device ID prefix,
+  asset tag pattern) and local roles for the pilot: Admin configures
+  and approves, Auditor captures, Reviewer approves and imports
+  baseline, Viewer is read-only. Central accounts and a shared database
+  are a later phase; this configuration is local to the device.
+
+Honest limits remain: UPS and cabling-quality detection need labelled
+site photos and are not claimed; PDU and Battery string detection is
+weak on public data (see model metrics above).
+
 ## Roadmap
 
 - **Phase 2: Android field app** — field team captures photos/videos in a

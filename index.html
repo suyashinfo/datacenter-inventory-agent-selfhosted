@@ -56,6 +56,22 @@
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none"><rect x="3" y="3" width="18" height="18" rx="2" stroke="currentColor" stroke-width="2"/><circle cx="8.5" cy="8.5" r="1.5" fill="currentColor"/><path d="m21 15-5-5L5 21" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
         Captures
       </a>
+      <a class="nav-item" href="#review-card">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none"><path d="m5 13 4 4L19 7" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        Review
+      </a>
+      <a class="nav-item" href="#twin-card">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none"><path d="M12 3 21 8v8l-9 5-9-5V8l9-5Z" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M3 8l9 5 9-5M12 13v8" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>
+        3D Twin
+      </a>
+      <a class="nav-item" href="#baseline-card">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none"><path d="M4 20V10M10 20V4M16 20v-8M22 20H2" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+        Baseline &amp; KPIs
+      </a>
+      <a class="nav-item" href="#platform-card">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="3" stroke="currentColor" stroke-width="2"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.2 2.2M16.9 16.9l2.2 2.2M19.1 4.9l-2.2 2.2M7.1 16.9l-2.2 2.2" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+        Platform
+      </a>
       <a class="nav-item" href="#inventory-card">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none"><ellipse cx="12" cy="5" rx="8" ry="3" stroke="currentColor" stroke-width="2"/><path d="M4 5v14c0 1.66 3.58 3 8 3s8-1.34 8-3V5" stroke="currentColor" stroke-width="2"/><path d="M4 12c0 1.66 3.58 3 8 3s8-1.34 8-3" stroke="currentColor" stroke-width="2"/></svg>
         Inventory
@@ -85,7 +101,15 @@
         <h1>Data Centre Inventory Agent</h1>
         <p class="subtitle">Rack, HVAC and power inventory from photos and video.</p>
       </div>
-      <span class="badge"><span class="dot"></span> <span id="engine-badge">Built-in model</span></span>
+      <div class="row topbar-actions">
+        <label class="inline">Role
+          <select id="role-select">
+            <option>Admin</option><option>Auditor</option>
+            <option>Reviewer</option><option>Viewer</option>
+          </select>
+        </label>
+        <span class="badge"><span class="dot"></span> <span id="engine-badge">Built-in model</span></span>
+      </div>
     </header>
 
     <main>
@@ -151,6 +175,7 @@
               <option value="hvac">HVAC</option>
               <option value="power">Power</option>
               <option value="room">Room overview</option>
+              <option value="serial-closeup">Serial close-up</option>
             </select>
           </label>
         </div>
@@ -256,6 +281,12 @@
             </div>
           </div>
         </div>
+        <div class="row">
+          <label class="inline">Serial close-up attaches to
+            <select id="serial-target"><option value="">Next capture tags</option></select>
+          </label>
+          <span id="barcode-status" class="status" role="status"></span>
+        </div>
         <div id="capture-list" class="capture-list"></div>
         <div class="row">
           <button id="run-all" class="btn btn-primary" disabled>Run inventory on all captures</button>
@@ -279,10 +310,14 @@
             <select id="filter-review">
               <option value="">All items</option>
               <option value="needs_review">Needs review only</option>
+              <option value="pending">Pending</option>
+              <option value="approved">Approved</option>
+              <option value="rejected">Rejected</option>
               <option value="active">Active elements</option>
               <option value="passive">Passive elements</option>
             </select>
           </label>
+          <label class="inline"><input type="checkbox" id="include-pending"> Draft report (include pending)</label>
           <span class="spacer"></span>
           <button id="export-excel" class="btn">Export Excel</button>
           <button id="export-csv" class="btn">Export CSV</button>
@@ -302,6 +337,134 @@
           </table>
         </div>
         <p id="empty-state" class="hint">No inventory yet. Add captures and run inventory, or load sample data.</p>
+        <div class="row">
+          <button id="export-project" class="btn btn-ghost" type="button">Export project</button>
+          <label class="btn btn-ghost file-btn">Import project
+            <input type="file" id="import-project" accept=".json,application/json" hidden>
+          </label>
+          <span id="project-status" class="status" role="status"></span>
+        </div>
+      </section>
+
+      <!-- Review -->
+      <section class="card" id="review-card">
+        <div class="card-head">
+          <span class="step">4</span>
+          <div>
+            <h2>Review &amp; approval</h2>
+            <p class="hint">Every suggestion starts pending. Approved items form the saved inventory and the report.</p>
+          </div>
+        </div>
+        <div id="review-summary" class="summary"></div>
+        <div class="row">
+          <label class="inline">Approve confidence at or above
+            <input type="number" id="bulk-threshold" min="0" max="1" step="0.05" value="0.8" class="narrow-input">
+          </label>
+          <button id="bulk-approve" class="btn btn-primary" type="button">Approve all above</button>
+          <span id="review-status" class="status" role="status"></span>
+        </div>
+        <div id="edit-panel" class="edit-panel hidden">
+          <h3>Edit item</h3>
+          <div class="grid grid-5">
+            <label>Device type <input type="text" id="edit-type"></label>
+            <label>Start U <input type="number" id="edit-u" min="1" max="60"></label>
+            <label>Height U <input type="number" id="edit-height" min="1" max="20"></label>
+            <label>Vendor <input type="text" id="edit-vendor"></label>
+            <label>Model <input type="text" id="edit-model"></label>
+          </div>
+          <div class="grid grid-5">
+            <label>Serial <input type="text" id="edit-serial"></label>
+            <label>Asset tag <input type="text" id="edit-asset-tag"></label>
+            <label>Hostname <input type="text" id="edit-hostname"></label>
+            <label>Room <input type="text" id="edit-room"></label>
+            <label>Rack <input type="text" id="edit-rack"></label>
+          </div>
+          <div class="row">
+            <button id="edit-save" class="btn btn-primary" type="button">Save &amp; approve</button>
+            <button id="edit-cancel" class="btn btn-ghost" type="button">Cancel</button>
+            <span id="edit-status" class="status" role="status"></span>
+          </div>
+        </div>
+        <p class="hint">Use Approve, Edit and Reject on each row in the Inventory table above.</p>
+      </section>
+
+      <!-- 3D twin -->
+      <section class="card" id="twin-card">
+        <div class="card-head">
+          <span class="step">5</span>
+          <div>
+            <h2>3D Digital Twin</h2>
+            <p class="hint">Rooms, rows and racks from the approved inventory. Drag to orbit, scroll to zoom, shift-drag to pan, click a rack or device.</p>
+          </div>
+        </div>
+        <div class="row">
+          <div class="stream-tabs">
+            <button class="stream-tab active" data-twin-face="front" type="button">Front</button>
+            <button class="stream-tab" data-twin-face="rear" type="button">Rear</button>
+          </div>
+          <label class="inline"><input type="checkbox" id="twin-draft"> Include pending (draft)</label>
+          <span id="twin-summary" class="status" role="status"></span>
+        </div>
+        <div class="twin-layout">
+          <canvas id="twin-canvas" class="twin-canvas" aria-label="3D digital twin"></canvas>
+          <aside id="twin-details" class="twin-details">
+            <h3>Details</h3>
+            <p class="hint">Select a rack or device in the twin.</p>
+          </aside>
+        </div>
+      </section>
+
+      <!-- Baseline and KPIs -->
+      <section class="card" id="baseline-card">
+        <div class="card-head">
+          <span class="step">6</span>
+          <div>
+            <h2>Baseline &amp; KPIs</h2>
+            <p class="hint">Import the customer baseline and a manual-check file (Excel or CSV, Devices layout). Results are included in the Excel report.</p>
+          </div>
+        </div>
+        <div class="row">
+          <label class="btn file-btn">Import baseline
+            <input type="file" id="import-baseline" accept=".xlsx,.csv" hidden>
+          </label>
+          <span id="baseline-status" class="status" role="status">No baseline imported.</span>
+        </div>
+        <div id="discrepancy-summary" class="summary"></div>
+        <div class="row">
+          <label class="btn file-btn">Import manual check
+            <input type="file" id="import-manual" accept=".xlsx,.csv" hidden>
+          </label>
+          <button id="manual-from-approved" class="btn btn-ghost" type="button">Use approved items as manual check</button>
+          <span id="manual-status" class="status" role="status">No manual check imported.</span>
+        </div>
+        <div id="kpi-summary" class="summary"></div>
+      </section>
+
+      <!-- Platform -->
+      <section class="card" id="platform-card">
+        <div class="card-head">
+          <span class="step">7</span>
+          <div>
+            <h2>Platform configuration</h2>
+            <p class="hint">Device catalogue, labelling conventions and local roles for the pilot. Central accounts and database are a later phase.</p>
+          </div>
+        </div>
+        <div class="grid grid-3">
+          <label>Device ID prefix <input type="text" id="cfg-device-prefix"></label>
+          <label>Asset tag pattern (regex, optional) <input type="text" id="cfg-asset-pattern" placeholder="^[A-Z]{2}-[0-9]+$"></label>
+          <label>Room / rack naming (note) <input type="text" id="cfg-naming" placeholder="Room / Row-Rack, e.g. FTTH-2 / A-01"></label>
+        </div>
+        <div class="table-wrap">
+          <table id="catalogue-table">
+            <thead><tr><th>Device type</th><th>Category</th><th>Default height (U)</th><th>Colour</th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+        <div class="row">
+          <button id="cfg-save" class="btn btn-primary" type="button">Save configuration</button>
+          <span id="cfg-status" class="status" role="status"></span>
+        </div>
+        <p class="hint">Roles: Admin configures and approves. Auditor captures. Reviewer approves and imports baseline. Viewer is read-only. Switch role in the header.</p>
       </section>
 
       <footer class="footer">
@@ -313,6 +476,8 @@
 
 <script src="assets/config.js"></script>
 <script src="assets/selfhosted.js"></script>
+<script src="assets/audit.js"></script>
+<script src="assets/twin3d.js"></script>
 <script src="assets/app.js"></script>
 </body>
 </html>
