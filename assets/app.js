@@ -19,6 +19,13 @@ const state = {
   captures: [],   // {id, name, dataUrl, width, height, tags, status, detections, annotatedUrl}
   inventory: [],  // accumulated asset rows
   taxonomy: null, // {byKey: Map}
+  baseline: [],   // imported customer baseline records
+  manual: [],     // imported manual-check records
+  includePending: false,
+  role: "Admin",
+  config: null,
+  editingIndex: null,
+  twin: null,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -470,6 +477,44 @@ async function runAll() {
     setStatus("run-status",
       `Processing capture ${i + 1} of ${total}: ${capture.name}`);
     try {
+      if (capture.tags.view === "serial-closeup") {
+        const decoded = await Audit.decodeBarcode(capture.dataUrl);
+        let value = decoded.ok ? decoded.value : "";
+        let source = decoded.ok ? decoded.format : "";
+        if (!value && state.engine === "selfhosted") {
+          const ocrText = await SelfHosted.ocr(capture.dataUrl);
+          const token = (ocrText.match(/[A-Za-z0-9][A-Za-z0-9\-_./]{5,}/g) || [])
+            .find((t) => /[0-9]/.test(t));
+          if (token) { value = token; source = "label text"; }
+        }
+        if (value) {
+          const targetIdx = $("serial-target").value;
+          const target = targetIdx === "" ? null
+            : state.inventory[Number(targetIdx)];
+          if (target) {
+            if (!target.serial) target.serial = value;
+            else target.asset_tag = target.asset_tag || value;
+            persistInventory();
+            renderInventory();
+            setStatus("barcode-status",
+              `Serial ${value} attached to ${target.class} ${target.rack || ""}.`, "ok");
+          } else {
+            $("tag-asset-tag").value = value;
+            setStatus("barcode-status",
+              `Code ${value} (${source}) set as asset tag for the next capture.`, "ok");
+          }
+          capture.status = "done";
+          capture.detections = [];
+          done++;
+        } else {
+          capture.status = "error";
+          capture.error = decoded.reason || "No serial code found.";
+          setStatus("barcode-status", capture.error, "error");
+          failed++;
+        }
+        updateCaptureCard(capture);
+        continue;
+      }
       const outputs = state.engine === "selfhosted"
         ? await runSelfHosted(capture)
         : await runWorkflow(capture);
@@ -513,8 +558,29 @@ function persistInventory() {
 function restoreInventory() {
   try {
     const saved = JSON.parse(localStorage.getItem(LS.inventory) || "[]");
-    if (Array.isArray(saved)) state.inventory = saved;
+    if (Array.isArray(saved)) {
+      state.inventory = saved.map((r) => ({
+        ...r,
+        review_status: r.review_status === "confirmed"
+          ? "approved" : (r.review_status || "pending"),
+      }));
+    }
   } catch (_) { state.inventory = []; }
+}
+
+/* Saved inventory = approved items. Draft reports may include pending
+   items (clearly marked); rejected items never enter a report. */
+function reportItems(includePending = state.includePending) {
+  return state.inventory.filter((r) =>
+    r.review_status === "approved" ||
+    (includePending && (r.review_status === "pending" ||
+      r.review_status === "needs_review")));
+}
+function auditRecords(includePending = state.includePending) {
+  return reportItems(includePending).map((r, i) => ({
+    ...deviceRecord(r, i), row: r.row || "",
+    rack_height: r.rack_height || 42,
+  }));
 }
 
 function renderInventory() {
@@ -524,11 +590,11 @@ function renderInventory() {
   $("inventory-table").querySelector("tbody").innerHTML = rows.map((r) => {
     const idx = state.inventory.indexOf(r);
     const conf = r.confidence == null ? "?" : Number(r.confidence).toFixed(2);
-    const statusPill = r.review_status === "needs_review"
-      ? '<span class="pill review">needs review</span>'
-      : r.review_status === "confirmed"
-        ? '<span class="pill confirmed">confirmed</span>'
-        : '<span class="pill pending">pending</span>';
+    const pillClass = { needs_review: "review", approved: "approved",
+      rejected: "rejected", pending: "pending" }[r.review_status] || "pending";
+    const statusPill = `<span class="pill ${pillClass}">${
+      statusLabel(r.review_status).toLowerCase()}</span>`;
+    const canReview = Audit.can(state.role, "review");
     return `<tr class="${r.review_status === "needs_review" ? "needs-review" : ""}">
       <td>${esc(r.site)}</td><td>${esc(r.room)}</td><td>${esc(r.row)}</td>
       <td>${esc(r.rack)}</td><td>${esc(r.view)}</td>
@@ -536,10 +602,15 @@ function renderInventory() {
       <td><span class="pill ${esc(r.category)}">${esc(r.category)}</span></td>
       <td>${r.u_position ? "U" + r.u_position : "-"}</td>
       <td>${conf}</td><td>${statusPill}</td><td>${esc(r.source_image)}</td>
-      <td>
-        ${r.review_status !== "confirmed"
-          ? `<button class="btn btn-small" data-confirm="${idx}">Confirm</button>` : ""}
-        <button class="btn btn-small btn-ghost" data-remove="${idx}">Remove</button>
+      <td class="row-actions">
+        ${canReview && r.review_status !== "approved"
+          ? `<button class="btn btn-small" data-approve="${idx}">Approve</button>` : ""}
+        ${canReview
+          ? `<button class="btn btn-small btn-ghost" data-edit="${idx}">Edit</button>` : ""}
+        ${canReview && r.review_status !== "rejected"
+          ? `<button class="btn btn-small btn-ghost" data-reject="${idx}">Reject</button>` : ""}
+        ${canReview
+          ? `<button class="btn btn-small btn-ghost" data-remove="${idx}">Remove</button>` : ""}
       </td></tr>`;
   }).join("");
   $("empty-state").style.display = state.inventory.length ? "none" : "block";
@@ -556,6 +627,33 @@ function renderInventory() {
     chips.push(`<span class="chip">${esc(name)}: <strong>${count}</strong></span>`);
   }
   $("summary").innerHTML = chips.join("");
+  renderReviewSummary();
+  refreshSerialTargets();
+  refreshTwin();
+}
+function renderReviewSummary() {
+  const el = $("review-summary");
+  if (!el) return;
+  const counts = { approved: 0, pending: 0, needs_review: 0, rejected: 0 };
+  for (const r of state.inventory) {
+    if (counts[r.review_status] !== undefined) counts[r.review_status]++;
+  }
+  el.innerHTML = [
+    `<span class="chip"><strong>${counts.approved}</strong> approved (saved)</span>`,
+    `<span class="chip"><strong>${counts.pending + counts.needs_review}</strong> pending</span>`,
+    `<span class="chip warn"><strong>${counts.needs_review}</strong> need review</span>`,
+    `<span class="chip"><strong>${counts.rejected}</strong> rejected</span>`,
+  ].join("");
+}
+function refreshSerialTargets() {
+  const sel = $("serial-target");
+  if (!sel) return;
+  const current = sel.value;
+  sel.innerHTML = '<option value="">Next capture tags</option>' +
+    state.inventory.map((r, i) =>
+      `<option value="${i}">${esc(r.class)} ${esc(r.rack || "")} ${
+        r.u_position ? "U" + r.u_position : ""} (${esc(statusLabel(r.review_status))})</option>`).join("");
+  sel.value = current;
 }
 
 /* Export: the Devices sheet/CSV use the required 20-field layout, in
@@ -572,13 +670,13 @@ const EQUIPMENT_TYPES = ["Server", "Network switch", "Router", "Firewall",
 function inventorySummary() {
   const counts = {};
   let review = 0;
-  for (const r of state.inventory) {
+  for (const r of reportItems()) {
     counts[r.class] = (counts[r.class] || 0) + 1;
     if (r.review_status === "needs_review") review++;
   }
   const types = [...EQUIPMENT_TYPES,
     ...Object.keys(counts).filter((t) => !EQUIPMENT_TYPES.includes(t)).sort()];
-  return { counts, types, review, total: state.inventory.length };
+  return { counts, types, review, total: reportItems().length };
 }
 
 function faceFromView(view) {
@@ -611,7 +709,8 @@ function serialAndLabels(r) {
 }
 function statusLabel(status) {
   return { needs_review: "Needs review", pending: "Pending",
-    confirmed: "Confirmed" }[status] || String(status || "");
+    approved: "Approved", confirmed: "Approved",
+    rejected: "Rejected" }[status] || String(status || "");
 }
 function reviewDate(capturedAt) {
   if (!capturedAt) return "";
@@ -630,7 +729,8 @@ function deviceRecord(r, index) {
     rack: r.rack || "",
     record: index + 1,
     face: faceFromView(r.view),
-    device_id: "DEV-" + String(index + 1).padStart(4, "0"),
+    device_id: (state.config?.labelling?.device_id_prefix || "DEV-") +
+      String(index + 1).padStart(4, "0"),
     parent_device: rackMounted && r.rack ? r.rack : "",
     bay: r.bay || "",
     start_u: r.u_position ?? "",
@@ -653,7 +753,7 @@ const DEVICE_KEYS = ["room", "rack", "record", "face", "device_id",
   "model", "serial", "asset_tag", "hostname", "other_labels", "source",
   "ai_confidence", "status", "review_date"];
 function deviceRows() {
-  return state.inventory.map((r, i) => {
+  return reportItems().map((r, i) => {
     const rec = deviceRecord(r, i);
     return DEVICE_KEYS.map((k) => rec[k]);
   });
@@ -707,7 +807,7 @@ function largestFreeBlock(rack) {
 
 function spaceCapacity() {
   const rooms = new Map();
-  for (const r of state.inventory) {
+  for (const r of reportItems()) {
     const roomName = r.room || "";
     if (!rooms.has(roomName)) {
       rooms.set(roomName, { room: roomName, racks: new Map(), area: "" });
@@ -788,7 +888,7 @@ function rackLabel(room, record) {
 }
 function cabling() {
   const groups = new Map();
-  for (const r of state.inventory) {
+  for (const r of reportItems()) {
     const face = faceFromView(r.view).toLowerCase();
     const key = [r.room || "", r.rack || "", face].join("\u0000");
     if (!groups.has(key)) {
@@ -854,7 +954,7 @@ function anomalies() {
       photo_id: photoId(r), recommendation, ai_kind: kind,
     });
   };
-  for (const r of state.inventory) {
+  for (const r of reportItems()) {
     if (r.review_status === "needs_review") {
       const conf = r.confidence == null ? "unknown"
         : Number(r.confidence).toFixed(2);
@@ -882,7 +982,7 @@ function anomalies() {
   }
   // Capacity anomalies per Room + Rack.
   const racks = new Map();
-  for (const r of state.inventory) {
+  for (const r of reportItems()) {
     const key = [r.room || "", r.rack || ""].join("\u0000");
     if (!racks.has(key)) {
       racks.set(key, { room: r.room || "", rack: r.rack || "",
@@ -912,7 +1012,7 @@ function anomalies() {
   }
   // Missing location tags, one per capture group.
   const seen = new Set();
-  for (const r of state.inventory) {
+  for (const r of reportItems()) {
     if (r.room && r.rack) continue;
     const key = [r.source_image || "", r.capture_id || "",
       r.room || "", r.rack || ""].join("\u0000");
@@ -933,6 +1033,7 @@ function anomalyRows() {
 
 function download(filename, content, type) {
   const blob = content instanceof Blob ? content : new Blob([content], { type });
+  window.__lastDownload = { filename, blob };
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
@@ -949,20 +1050,25 @@ function exportCsv() {
   const lines = [DEVICE_HEADERS.map((h) => cell(h)).join(",")].concat(
     deviceRows().map((row) =>
       row.map((v, i) => cell(v, DEVICE_KEYS[i])).join(",")));
-  download("inventory.csv", lines.join("\n"), "text/csv");
+  download(state.includePending ? "inventory-draft.csv" : "inventory.csv",
+    lines.join("\n"), "text/csv");
 }
 function exportJson() {
   const s = inventorySummary();
-  download("inventory.json", JSON.stringify({
+  download(state.includePending ? "inventory-draft.json" : "inventory.json",
+    JSON.stringify({
     generated_at: new Date().toISOString(),
     summary: { total_items: s.total, needs_review: s.review,
       by_equipment_type: Object.fromEntries(
         s.types.map((t) => [t, s.counts[t] || 0])) },
-    devices: state.inventory.map((r, i) => deviceRecord(r, i)),
+    draft: state.includePending,
+    devices: reportItems().map((r, i) => deviceRecord(r, i)),
     space_and_capacity: spaceCapacity(),
     cabling: cabling(),
     anomalies: anomalies(),
-    items: state.inventory.map((r, i) => ({ ...r, ...deviceRecord(r, i) })),
+    discrepancies: discrepancyData(),
+    kpis: kpiData(),
+    items: reportItems().map((r, i) => ({ ...r, ...deviceRecord(r, i) })),
   }, null, 2), "application/json");
 }
 
@@ -1032,57 +1138,181 @@ function sheetXml(rows, widths, formatCols = {}) {
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><cols>${cols}</cols><sheetData>${body}</sheetData><autoFilter ref="A1:${colName(rows[0].length - 1)}${rows.length}"/></worksheet>`;
 }
+/* Discrepancies vs customer baseline + accuracy KPIs. */
+const DISCREPANCY_HEADERS = ["Category", "Room", "Rack", "Device type",
+  "Serial", "Asset tag", "Hostname", "Audit U", "Baseline U", "Detail"];
+function discrepancyData() {
+  if (!state.baseline.length) {
+    return { rows: [], counts: { matched: 0, missing: 0, extra: 0,
+      moved: 0, mismatch: 0 }, baseline_items: 0 };
+  }
+  const result = Audit.discrepancies(auditRecords(), state.baseline);
+  return { ...result, baseline_items: state.baseline.length };
+}
+function discrepancyRows() {
+  return discrepancyData().rows.map((r) => [r.category, r.room, r.rack,
+    r.device_type, r.serial, r.asset_tag, r.hostname, r.audit_u,
+    r.baseline_u, r.detail]);
+}
+function kpiData() {
+  const items = reportItems();
+  const rooms = new Set(items.map((r) => r.room || ""));
+  const racks = new Set(items.map((r) =>
+    [r.room || "", r.rack || ""].join("\u0000")));
+  const space = spaceCapacity();
+  const totalU = space.reduce((n, r) => n + r.total_u, 0);
+  const usedU = space.reduce((n, r) => n + r.u_used, 0);
+  const cab = cabling();
+  const active = cab.reduce((n, r) => n + r.active_devices, 0);
+  const legible = cab.reduce((n, r) => n + r.with_legible_label, 0);
+  const anoms = anomalies();
+  const acc = state.manual.length
+    ? Audit.accuracy(auditRecords(), state.manual) : null;
+  const disc = discrepancyData();
+  const recommendations = [];
+  for (const room of space) {
+    if (room.racks_over_80 > 0) recommendations.push(
+      `${room.room || "Room"}: ${room.racks_over_80} rack(s) over 80% occupied; plan capacity relief.`);
+    if (room.racks_under_25 > 0) recommendations.push(
+      `${room.room || "Room"}: ${room.racks_under_25} rack(s) under 25% occupied; review consolidation or record as available capacity.`);
+  }
+  if (active && legible / active < 0.8) recommendations.push(
+    `Labelling: ${legible} of ${active} active devices have a legible label; fit asset labels and re-photograph serials.`);
+  recommendations.push(
+    "Cabling quality: not assessed by the current model; assess on site or supply labelled cabling photos for training.");
+  const weak = ["PDU", "Battery string"].filter((t) =>
+    items.some((r) => r.class === t));
+  if (weak.length) recommendations.push(
+    `${weak.join(" and ")} detection is weak on public data; verify manually and supply labelled site photos.`);
+  if (disc.baseline_items && (disc.counts.missing || disc.counts.extra)) {
+    recommendations.push(
+      `Baseline: ${disc.counts.missing} missing and ${disc.counts.extra} extra item(s) against the customer baseline; reconcile before DCIM update.`);
+  }
+  if (!acc) recommendations.push(
+    "Accuracy: import a manual-check file to measure per-field accuracy for this audit.");
+  return {
+    coverage: { rooms: rooms.size, racks: racks.size,
+      devices: items.length, draft: state.includePending },
+    occupancy_percent: totalU ? round1(usedU / totalU * 100) : 0,
+    labelled_percent: active ? round1(legible / active * 100) : "",
+    anomalies: anoms.length,
+    discrepancies: disc.counts,
+    accuracy: acc,
+    recommendations,
+  };
+}
+function kpiRows() {
+  const k = kpiData();
+  const rows = [["Metric", "Value"],
+    ["Report status", k.coverage.draft ? "Draft (includes pending)" : "Approved inventory"],
+    ["Rooms audited", k.coverage.rooms],
+    ["Racks audited", k.coverage.racks],
+    ["Devices in report", k.coverage.devices],
+    ["Occupancy %", k.occupancy_percent],
+    ["Labelled % (active devices)", k.labelled_percent],
+    ["Anomalies", k.anomalies],
+    ["Baseline matched", k.discrepancies.matched],
+    ["Baseline missing in audit", k.discrepancies.missing],
+    ["Baseline extra in audit", k.discrepancies.extra],
+    ["Baseline moved", k.discrepancies.moved],
+    ["Baseline field mismatches", k.discrepancies.mismatch],
+    [], ["Accuracy vs manual check", "Compared", "Correct", "Accuracy %"]];
+  if (k.accuracy) {
+    for (const f of k.accuracy.per_field) {
+      rows.push([f.field, f.compared, f.correct, f.accuracy_percent]);
+    }
+    rows.push(["Overall", "", "", k.accuracy.overall_percent]);
+    rows.push(["Matched sample size", k.accuracy.sample_size]);
+  } else {
+    rows.push(["No manual check imported", "", "", ""]);
+  }
+  rows.push([], ["Recommendations"]);
+  for (const rec of k.recommendations) rows.push([rec]);
+  return rows;
+}
+
 function exportExcel() {
+  if (!Audit.can(state.role, "export")) {
+    setStatus("run-status", "This role cannot export reports.", "error");
+    return;
+  }
   const s = inventorySummary();
   const summaryRows = [["Device type", "Count"],
+    ...(state.includePending
+      ? [["Report status", "Draft (includes pending)"]] : []),
     ...s.types.map((t) => [t, s.counts[t] || 0]),
     ["Total items", s.total], ["Needs review", s.review]];
-  const detailRows = [DEVICE_HEADERS, ...deviceRows()];
-  const spaceDetailRows = [SPACE_HEADERS, ...spaceRows()];
-  const cablingDetailRows = [CABLING_HEADERS, ...cablingRows()];
-  const anomalyDetailRows = [ANOMALY_HEADERS, ...anomalyRows()];
+  const sheets = [
+    { name: "Summary", rows: summaryRows, widths: [28, 12] },
+    { name: "Devices", rows: [DEVICE_HEADERS, ...deviceRows()],
+      widths: [18, 12, 10, 10, 12, 14, 10, 10, 10, 20, 16, 18, 20, 14, 20,
+        24, 26, 14, 14, 13], formats: { 17: 2 } },
+    { name: "Space and capacity", rows: [SPACE_HEADERS, ...spaceRows()],
+      widths: [20, 12, 10, 10, 10, 12, 12, 16, 15, 20, 34, 34],
+      formats: { 5: 3, 10: 3, 11: 3 } },
+    { name: "Cabling", rows: [CABLING_HEADERS, ...cablingRows()],
+      widths: [20, 24, 14, 10, 18, 24, 28, 15, 18, 12, 18],
+      formats: { 9: 3 } },
+    { name: "Anomalies", rows: [ANOMALY_HEADERS, ...anomalyRows()],
+      widths: [20, 24, 14, 12, 28, 12, 52, 12, 12, 52, 26] },
+    { name: "Discrepancies",
+      rows: [DISCREPANCY_HEADERS, ...discrepancyRows()],
+      widths: [18, 18, 14, 20, 20, 16, 20, 10, 12, 64] },
+    { name: "KPIs", rows: kpiRows(), widths: [44, 16, 16, 16] },
+  ];
+  const contentTypes = sheets.map((_, i) =>
+    `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join("");
+  const workbookSheets = sheets.map((sheet, i) =>
+    `<sheet name="${xmlEsc(sheet.name)}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join("");
+  const rels = sheets.map((_, i) =>
+    `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join("") +
+    `<Relationship Id="rId${sheets.length + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>`;
   const files = [
     ["[Content_Types].xml", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/worksheets/sheet2.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/worksheets/sheet3.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/worksheets/sheet4.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/worksheets/sheet5.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>`],
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>${contentTypes}<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>`],
     ["_rels/.rels", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>`],
     ["xl/workbook.xml", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Summary" sheetId="1" r:id="rId1"/><sheet name="Devices" sheetId="2" r:id="rId2"/><sheet name="Space and capacity" sheetId="3" r:id="rId3"/><sheet name="Cabling" sheetId="4" r:id="rId4"/><sheet name="Anomalies" sheetId="5" r:id="rId5"/></sheets></workbook>`],
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>${workbookSheets}</sheets></workbook>`],
     ["xl/_rels/workbook.xml.rels", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/><Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet3.xml"/><Relationship Id="rId4" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet4.xml"/><Relationship Id="rId5" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet5.xml"/><Relationship Id="rId6" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>`],
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${rels}</Relationships>`],
     ["xl/styles.xml", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="1"><numFmt numFmtId="164" formatCode="0.0"/></numFmts><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="4"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/><xf numFmtId="2" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/></cellXfs></styleSheet>`],
-    ["xl/worksheets/sheet1.xml", sheetXml(summaryRows, [28, 12])],
-    ["xl/worksheets/sheet2.xml", sheetXml(detailRows,
-      [18, 12, 10, 10, 12, 14, 10, 10, 10, 20, 16, 18, 20, 14, 20, 24, 26,
-        14, 14, 13], { 17: 2 })],
-    ["xl/worksheets/sheet3.xml", sheetXml(spaceDetailRows,
-      [20, 12, 10, 10, 10, 12, 12, 16, 15, 20, 34, 34],
-      { 5: 3, 10: 3, 11: 3 })],
-    ["xl/worksheets/sheet4.xml", sheetXml(cablingDetailRows,
-      [20, 24, 14, 10, 18, 24, 28, 15, 18, 12, 18], { 9: 3 })],
-    ["xl/worksheets/sheet5.xml", sheetXml(anomalyDetailRows,
-      [20, 24, 14, 12, 28, 12, 52, 12, 12, 52, 26])],
+    ...sheets.map((sheet, i) => [`xl/worksheets/sheet${i + 1}.xml`,
+      sheetXml(sheet.rows, sheet.widths, sheet.formats || {})]),
   ];
-  download("inventory.xlsx", zipStore(files));
+  download(state.includePending ? "inventory-draft.xlsx" : "inventory.xlsx",
+    zipStore(files));
 }
 
 /* ---------------- sample data (clearly labelled) ---------------- */
 function loadSample() {
+  // [type, category, confidence, U, heightU, room, rack, vendor, model, serial]
   const sample = [
-    ["Rack cabinet", "passive", 0.97, null], ["Network switch", "active", 0.91, 40],
-    ["Server", "active", 0.88, 36], ["Server", "active", 0.42, 22],
-    ["Patch panel", "active", 0.79, 42], ["Blanking panel", "passive", 0.83, 12],
-    ["PDU", "active", 0.76, 4], ["HVAC unit", "passive", 0.9, null],
+    ["Rack cabinet", "passive", 0.97, null, 1, "Sample Hall", "A-01", "", "", ""],
+    ["Patch panel", "active", 0.79, 42, 1, "Sample Hall", "A-01", "SampleCo", "PP-24", "PP24001"],
+    ["Network switch", "active", 0.91, 40, 1, "Sample Hall", "A-01", "Cisco", "C9300", "FOC2401A"],
+    ["Server", "active", 0.88, 36, 2, "Sample Hall", "A-01", "Dell", "R750", "DL75001"],
+    ["Server", "active", 0.42, 22, 2, "Sample Hall", "A-01", "", "", ""],
+    ["Blanking panel", "passive", 0.83, 12, 2, "Sample Hall", "A-01", "", "", ""],
+    ["PDU", "active", 0.76, 4, 1, "Sample Hall", "A-01", "APC", "AP8841", "PDU8841"],
+    ["Network switch", "active", 0.93, 41, 1, "Sample Hall", "A-02", "Cisco", "C9300", "FOC2402B"],
+    ["Router", "active", 0.9, 38, 2, "Sample Hall", "A-02", "Cisco", "ASR1001", "ASR10011"],
+    ["Firewall", "active", 0.87, 35, 1, "Sample Hall", "A-02", "Palo Alto", "PA-3220", "PA322001"],
+    ["Server", "active", 0.85, 30, 2, "Sample Hall", "A-02", "HPE", "DL380", "HPE38001"],
+    ["Empty rack space", "passive", 0.8, 10, 12, "Sample Hall", "A-02", "", "", ""],
+    ["Server", "active", 0.89, 39, 2, "Power Room", "B-01", "Dell", "R650", "DL65001"],
+    ["Battery string", "active", 0.71, 6, 3, "Power Room", "B-01", "", "", ""],
+    ["HVAC unit", "passive", 0.9, null, 1, "Power Room", "B-01", "Vertiv", "Liebert", "HVAC001"],
   ];
-  for (const [name, category, confidence, u] of sample) {
+  for (const [name, category, confidence, u, h, room, rack, vendor, model, serial] of sample) {
     state.inventory.push({
-      site: "SAMPLE Site (sample data)", room: "Sample Hall", row: "A",
-      rack: "A-01", view: name === "HVAC unit" ? "hvac" : "front",
-      class: name, category, confidence, u_position: u, u_height: 1,
-      vendor: "", model: "", asset_tag: "", hostname: "",
+      site: "SAMPLE Site (sample data)", room, row: rack[0],
+      rack, view: name === "HVAC unit" ? "hvac" : "front",
+      class: name, category, confidence, u_position: u, u_height: h,
+      vendor, model, asset_tag: serial ? "AT-" + serial : "", hostname: "",
       room_area: "", rack_height: 42,
-      serial: "", label_text: "", serial_text: "",
+      serial, label_text: "", serial_text: serial,
       capture_id: "", capture_label_text: "",
       bbox_x: null, bbox_y: null, bbox_width: null,
       bbox_height: null, source_image: "SAMPLE (sample data)",
@@ -1116,12 +1346,201 @@ function loadSample() {
   setStatus("run-status", "Sample data loaded. 3 sample captures queued.", "ok");
 }
 
+
+/* ---------------- platform: roles, configuration, twin ---------------- */
+function applyRole() {
+  const role = state.role;
+  $("role-select").value = role;
+  const gate = (id, action) => {
+    const el = $(id);
+    if (el) el.disabled = !Audit.can(role, action);
+  };
+  gate("run-all", "capture");
+  gate("load-sample", "capture");
+  gate("bulk-approve", "review");
+  gate("export-excel", "export");
+  gate("export-csv", "export");
+  gate("export-json", "export");
+  gate("cfg-save", "configure");
+  gate("manual-from-approved", "baseline");
+  document.querySelectorAll("#catalogue-table input, #catalogue-table select")
+    .forEach((el) => { el.disabled = !Audit.can(role, "configure"); });
+  ["cfg-device-prefix", "cfg-asset-pattern", "cfg-naming"]
+    .forEach((id) => { $(id).disabled = !Audit.can(role, "configure"); });
+  renderInventory();
+}
+function renderCatalogue() {
+  const tbody = $("catalogue-table").querySelector("tbody");
+  tbody.innerHTML = Object.entries(state.config.catalogue).map(([type, c]) =>
+    `<tr data-type="${esc(type)}"><td><strong>${esc(type)}</strong></td>
+     <td><select data-field="category">
+       <option ${c.category === "active" ? "selected" : ""}>active</option>
+       <option ${c.category === "passive" ? "selected" : ""}>passive</option>
+     </select></td>
+     <td><input type="number" min="1" max="20" data-field="default_height_u" value="${c.default_height_u}"></td>
+     <td><input type="color" data-field="color" value="${esc(c.color)}"></td></tr>`).join("");
+  $("cfg-device-prefix").value = state.config.labelling.device_id_prefix;
+  $("cfg-asset-pattern").value = state.config.labelling.asset_tag_pattern;
+  $("cfg-naming").value = state.config.labelling.room_pattern || "";
+}
+function savePlatformConfig() {
+  if (!Audit.can(state.role, "configure")) return;
+  document.querySelectorAll("#catalogue-table tbody tr").forEach((tr) => {
+    const type = tr.dataset.type;
+    tr.querySelectorAll("[data-field]").forEach((el) => {
+      const field = el.dataset.field;
+      state.config.catalogue[type][field] = field === "default_height_u"
+        ? Math.max(1, parseInt(el.value, 10) || 1) : el.value;
+    });
+  });
+  state.config.labelling.device_id_prefix =
+    $("cfg-device-prefix").value.trim() || "DEV-";
+  state.config.labelling.asset_tag_pattern =
+    $("cfg-asset-pattern").value.trim();
+  state.config.labelling.room_pattern = $("cfg-naming").value.trim();
+  Audit.saveConfig(state.config);
+  setStatus("cfg-status", "Configuration saved on this device.", "ok");
+  refreshTwin();
+}
+function refreshTwin() {
+  const canvas = $("twin-canvas");
+  if (!canvas || !window.Twin3D) return;
+  if (!state.twin) {
+    state.twin = new Twin3D.Twin(canvas, showTwinDetails);
+  }
+  const includePending = $("twin-draft")?.checked;
+  const records = auditRecords(includePending);
+  const racks = Twin3D.layout(records, state.config?.catalogue);
+  state.twin.setData(racks);
+  const rooms = new Set(records.map((r) => r.room || ""));
+  setStatus("twin-summary",
+    `${plural(rooms.size, "room")}, ${plural(racks.length, "rack")}, ` +
+    `${plural(records.length, "device")}${includePending ? " (draft)" : ""}.`);
+}
+function showTwinDetails(pick) {
+  const el = $("twin-details");
+  if (!pick) return;
+  if (pick.kind === "device") {
+    const d = pick.device;
+    el.innerHTML = `<h3>${esc(d.device_type)}</h3><dl>
+      <dt>Room</dt><dd>${esc(d.room || "-")}</dd>
+      <dt>Rack</dt><dd>${esc(d.rack || "-")}</dd>
+      <dt>Position</dt><dd>${d.start_u ? "U" + d.start_u : "-"} (${d.height_u || 1}U)</dd>
+      <dt>Vendor</dt><dd>${esc(d.vendor || "-")}</dd>
+      <dt>Model</dt><dd>${esc(d.model || "-")}</dd>
+      <dt>Serial</dt><dd>${esc(d.serial || "-")}</dd>
+      <dt>Asset tag</dt><dd>${esc(d.asset_tag || "-")}</dd>
+      <dt>Hostname</dt><dd>${esc(d.hostname || "-")}</dd>
+      <dt>Status</dt><dd>${esc(d.status || "-")}</dd></dl>`;
+  } else {
+    const rack = pick.rack;
+    const used = rack.devices
+      .filter((d) => !["Rack cabinet", "Empty rack space"]
+        .includes(d.device_type))
+      .reduce((n, d) => n + (Number(d.height_u) || 0), 0);
+    el.innerHTML = `<h3>Rack ${esc(rack.rack)}</h3><dl>
+      <dt>Room</dt><dd>${esc(rack.room)}</dd>
+      <dt>Row</dt><dd>${esc(rack.row)}</dd>
+      <dt>Height</dt><dd>${rack.height}U</dd>
+      <dt>Used</dt><dd>${Math.min(rack.height, used)}U</dd>
+      <dt>Free</dt><dd>${Math.max(0, rack.height - used)}U</dd>
+      <dt>Devices</dt><dd>${rack.devices.length}</dd></dl>`;
+  }
+}
+function renderBaselineSummaries() {
+  const disc = discrepancyData();
+  $("discrepancy-summary").innerHTML = state.baseline.length
+    ? [`<span class="chip"><strong>${disc.counts.matched}</strong> matched</span>`,
+       `<span class="chip warn"><strong>${disc.counts.missing}</strong> missing in audit</span>`,
+       `<span class="chip warn"><strong>${disc.counts.extra}</strong> extra in audit</span>`,
+       `<span class="chip"><strong>${disc.counts.moved}</strong> moved</span>`,
+       `<span class="chip"><strong>${disc.counts.mismatch}</strong> field mismatches</span>`].join("")
+    : "";
+  const k = kpiData();
+  $("kpi-summary").innerHTML = k.accuracy
+    ? k.accuracy.per_field.map((f) =>
+        `<span class="chip">${esc(f.field)}: <strong>${
+          f.accuracy_percent === "" ? "-" : f.accuracy_percent + "%"}</strong> (n=${f.compared})</span>`).join("") +
+      `<span class="chip">Overall: <strong>${k.accuracy.overall_percent}%</strong></span>`
+    : "";
+}
+async function importReference(file, kind) {
+  if (!Audit.can(state.role, "baseline")) {
+    setStatus(kind + "-status", "This role cannot import reference files.", "error");
+    return;
+  }
+  try {
+    const records = await Audit.importTableFile(file);
+    state[kind] = records;
+    setStatus(kind + "-status",
+      `${plural(records.length, "record")} imported from ${file.name}.`, "ok");
+    renderBaselineSummaries();
+  } catch (err) {
+    setStatus(kind + "-status", "Import failed: " + (err.message || err), "error");
+  }
+}
+function openEdit(index) {
+  const r = state.inventory[index];
+  if (!r) return;
+  state.editingIndex = index;
+  $("edit-type").value = r.class || "";
+  $("edit-u").value = r.u_position ?? "";
+  $("edit-height").value = r.u_height ?? "";
+  $("edit-vendor").value = r.vendor || "";
+  $("edit-model").value = r.model || "";
+  $("edit-serial").value = serialAndLabels(r).serial;
+  $("edit-asset-tag").value = r.asset_tag || "";
+  $("edit-hostname").value = r.hostname || "";
+  $("edit-room").value = r.room || "";
+  $("edit-rack").value = r.rack || "";
+  $("edit-panel").classList.remove("hidden");
+  $("edit-panel").scrollIntoView({ behavior: "smooth", block: "center" });
+}
+function saveEdit() {
+  const r = state.inventory[state.editingIndex];
+  if (!r) return;
+  const assetTag = $("edit-asset-tag").value.trim();
+  const pattern = state.config?.labelling?.asset_tag_pattern;
+  if (pattern && assetTag) {
+    let valid = true;
+    try { valid = new RegExp(pattern).test(assetTag); } catch (_) {}
+    if (!valid) {
+      setStatus("edit-status",
+        "Asset tag does not match the configured pattern.", "error");
+      return;
+    }
+  }
+  r.class = $("edit-type").value.trim() || r.class;
+  r.category = state.config?.catalogue?.[r.class]?.category ||
+    lookupClass(r.class).category;
+  r.u_position = parseInt($("edit-u").value, 10) || null;
+  r.u_height = parseInt($("edit-height").value, 10) || r.u_height;
+  r.vendor = $("edit-vendor").value.trim();
+  r.model = $("edit-model").value.trim();
+  r.serial = $("edit-serial").value.trim();
+  r.asset_tag = assetTag;
+  r.hostname = $("edit-hostname").value.trim();
+  r.room = $("edit-room").value.trim();
+  r.rack = $("edit-rack").value.trim();
+  r.review_status = "approved";
+  state.editingIndex = null;
+  $("edit-panel").classList.add("hidden");
+  persistInventory();
+  renderInventory();
+  renderBaselineSummaries();
+  setStatus("review-status", "Item saved and approved.", "ok");
+}
+
 /* ---------------- wiring ---------------- */
 document.addEventListener("DOMContentLoaded", async () => {
   loadSettings();
   await loadTaxonomy();
+  state.config = Audit.loadConfig(Object.keys(FALLBACK_TAXONOMY));
+  state.role = Audit.loadRole();
   restoreInventory();
-  renderInventory();
+  renderCatalogue();
+  applyRole();
+  renderBaselineSummaries();
 
   document.querySelectorAll("[data-engine]").forEach((btn) =>
     btn.addEventListener("click", () => setEngine(btn.dataset.engine)));
@@ -1166,23 +1585,113 @@ document.addEventListener("DOMContentLoaded", async () => {
   $("export-csv").addEventListener("click", exportCsv);
   $("export-json").addEventListener("click", exportJson);
   $("clear-inventory").addEventListener("click", () => {
+    if (!Audit.can(state.role, "review")) return;
     state.inventory = [];
     persistInventory();
     renderInventory();
+    renderBaselineSummaries();
   });
   $("inventory-table").addEventListener("click", (e) => {
-    const confirmIdx = e.target.dataset?.confirm;
-    const removeIdx = e.target.dataset?.remove;
-    if (confirmIdx !== undefined) {
-      state.inventory[Number(confirmIdx)].review_status = "confirmed";
-    } else if (removeIdx !== undefined) {
-      state.inventory.splice(Number(removeIdx), 1);
+    if (!Audit.can(state.role, "review")) return;
+    const d = e.target.dataset || {};
+    if (d.approve !== undefined) {
+      state.inventory[Number(d.approve)].review_status = "approved";
+    } else if (d.reject !== undefined) {
+      state.inventory[Number(d.reject)].review_status = "rejected";
+    } else if (d.edit !== undefined) {
+      openEdit(Number(d.edit));
+      return;
+    } else if (d.remove !== undefined) {
+      state.inventory.splice(Number(d.remove), 1);
     } else {
       return;
     }
     persistInventory();
     renderInventory();
+    renderBaselineSummaries();
   });
+  $("bulk-approve").addEventListener("click", () => {
+    if (!Audit.can(state.role, "review")) return;
+    const threshold = parseFloat($("bulk-threshold").value) || 0;
+    let n = 0;
+    for (const r of state.inventory) {
+      if ((r.review_status === "pending" ||
+           r.review_status === "needs_review") &&
+          (r.confidence ?? 0) >= threshold) {
+        r.review_status = "approved"; n++;
+      }
+    }
+    persistInventory();
+    renderInventory();
+    renderBaselineSummaries();
+    setStatus("review-status", `${plural(n, "item")} approved.`, "ok");
+  });
+  $("edit-save").addEventListener("click", saveEdit);
+  $("edit-cancel").addEventListener("click", () => {
+    state.editingIndex = null;
+    $("edit-panel").classList.add("hidden");
+  });
+  $("include-pending").addEventListener("change", (e) => {
+    state.includePending = e.target.checked;
+    renderBaselineSummaries();
+  });
+  $("twin-draft").addEventListener("change", refreshTwin);
+  document.querySelectorAll("[data-twin-face]").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      document.querySelectorAll("[data-twin-face]").forEach((b) =>
+        b.classList.toggle("active", b === btn));
+      state.twin?.setFace(btn.dataset.twinFace);
+    }));
+  $("role-select").addEventListener("change", (e) => {
+    state.role = e.target.value;
+    Audit.saveRole(state.role);
+    applyRole();
+  });
+  $("cfg-save").addEventListener("click", savePlatformConfig);
+  $("import-baseline").addEventListener("change", (e) => {
+    if (e.target.files[0]) importReference(e.target.files[0], "baseline");
+    e.target.value = "";
+  });
+  $("import-manual").addEventListener("change", (e) => {
+    if (e.target.files[0]) importReference(e.target.files[0], "manual");
+    e.target.value = "";
+  });
+  $("manual-from-approved").addEventListener("click", () => {
+    state.manual = auditRecords(false);
+    setStatus("manual-status",
+      `${plural(state.manual.length, "approved item")} set as manual check.`, "ok");
+    renderBaselineSummaries();
+  });
+  $("export-project").addEventListener("click", () => {
+    download("inventory-project.json", JSON.stringify({
+      inventory: state.inventory, baseline: state.baseline,
+      manual: state.manual, config: state.config,
+    }, null, 2), "application/json");
+    setStatus("project-status", "Project exported (metadata only, no images).", "ok");
+  });
+  $("import-project").addEventListener("change", async (e) => {
+    const file = e.target.files[0];
+    e.target.value = "";
+    if (!file) return;
+    try {
+      const data = JSON.parse(await file.text());
+      state.inventory = Array.isArray(data.inventory) ? data.inventory : [];
+      state.baseline = Array.isArray(data.baseline) ? data.baseline : [];
+      state.manual = Array.isArray(data.manual) ? data.manual : [];
+      if (data.config) {
+        state.config = data.config;
+        Audit.saveConfig(state.config);
+        renderCatalogue();
+      }
+      persistInventory();
+      renderInventory();
+      renderBaselineSummaries();
+      setStatus("project-status", "Project imported.", "ok");
+    } catch (err) {
+      setStatus("project-status", "Import failed: " + (err.message || err), "error");
+    }
+  });
+  window.addEventListener("resize", () => state.twin?.draw());
 });
 
 /* ---------------- sources: file / webcam / stream ---------------- */
@@ -1443,3 +1952,8 @@ function initSources() {
   $("network-capture").addEventListener("click", captureNetwork);
   $("image-url-add").addEventListener("click", addImageUrl);
 }
+
+/* Test/automation hook (read-mostly handles into app state). */
+window.DCIA = { state, reportItems, auditRecords, discrepancyData,
+  kpiData, exportExcel, refreshTwin, renderInventory,
+  renderBaselineSummaries, importReference, loadSample };
