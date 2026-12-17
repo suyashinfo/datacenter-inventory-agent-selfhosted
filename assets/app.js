@@ -194,6 +194,12 @@ function currentTags() {
     row: $("tag-row").value.trim(),
     rack: $("tag-rack").value.trim(),
     view: $("tag-view").value,
+    vendor: $("tag-vendor").value.trim(),
+    model: $("tag-model").value.trim(),
+    asset_tag: $("tag-asset-tag").value.trim(),
+    hostname: $("tag-hostname").value.trim(),
+    room_area: parseFloat($("tag-room-area").value) || "",
+    rack_height: parseInt($("rack-total-u").value, 10) || 42,
   };
 }
 
@@ -398,6 +404,15 @@ function addDetectionsToInventory(capture, detections, opts = {}) {
       class: entry.name, category: entry.category,
       confidence: det.confidence ?? null,
       u_position: uPos, u_height: uHeight,
+      vendor: capture.tags.vendor || "", model: capture.tags.model || "",
+      asset_tag: capture.tags.asset_tag || "",
+      hostname: capture.tags.hostname || "",
+      room_area: capture.tags.room_area ?? "",
+      rack_height: capture.tags.rack_height || totalU,
+      serial: det.serial || "",
+      label_text: det.label_text || det.ocr_text || det.text || "",
+      capture_id: capture.id || "",
+      capture_label_text: capture.labelsText || "",
       serial_text: det.serial || det.label_text || det.ocr_text || det.text || "",
       bbox_x: det.x, bbox_y: det.y, bbox_width: det.width, bbox_height: det.height,
       source_image: capture.name,
@@ -462,6 +477,9 @@ async function runAll() {
       const rawDetections = Array.isArray(items) ? items : (items.predictions || []);
       const detections = dedupe(rawDetections);
       capture.detections = detections;
+      if (typeof outputs.labels_text === "string" && outputs.labels_text) {
+        capture.labelsText = outputs.labels_text;
+      }
       const out = outputs.output_image;
       const outValue = typeof out === "string" ? out : out?.value;
       if (outValue) {
@@ -540,16 +558,13 @@ function renderInventory() {
   $("summary").innerHTML = chips.join("");
 }
 
-/* Export: equipment type is the headline column. CSV/Excel use clear
-   professional headers; JSON keeps full records incl. bounding boxes. */
-const EXPORT_FIELDS = [
-  ["site", "Site"], ["room", "Room"], ["row", "Row"], ["rack", "Rack"],
-  ["view", "View"], ["class", "Equipment Type"], ["category", "Category"],
-  ["confidence", "Confidence"], ["u_position", "U Position"],
-  ["u_height", "U Height"], ["serial_text", "Serial / Label Text"],
-  ["source_image", "Source Image"], ["review_status", "Review Status"],
-  ["captured_at", "Captured At"],
-];
+/* Export: the Devices sheet/CSV use the required 20-field layout, in
+   order. Summary counts by device type; JSON keeps full records plus
+   the same device fields. */
+const DEVICE_HEADERS = ["Room", "Rack", "Record", "Face", "Device ID",
+  "Parent device", "Bay", "Start U", "Height U", "Device type", "Vendor",
+  "Model", "Serial", "Asset tag", "Hostname", "Other labels", "Source",
+  "AI confidence", "Status", "Review date"];
 const EQUIPMENT_TYPES = ["Server", "Network switch", "Router", "Firewall",
   "Patch panel", "Rack cabinet", "Empty rack space", "HVAC unit", "PDU",
   "Battery string"];
@@ -566,6 +581,356 @@ function inventorySummary() {
   return { counts, types, review, total: state.inventory.length };
 }
 
+function faceFromView(view) {
+  const v = String(view || "").trim();
+  const lower = v.toLowerCase();
+  if (lower.includes("back") || lower.includes("rear")) return "Rear";
+  if (lower.includes("front")) return "Front";
+  return v;
+}
+function looksLikeSerial(text) {
+  const t = String(text || "").trim();
+  return t.length >= 6 && !/\s/.test(t) && /[0-9]/.test(t) &&
+    /^[A-Za-z0-9][A-Za-z0-9\-_./]*$/.test(t);
+}
+function serialAndLabels(r) {
+  let serial = String(r.serial || "").trim();
+  const labels = [];
+  const addLabel = (v) => {
+    const t = String(v || "").trim();
+    if (t && t !== serial && !labels.includes(t)) labels.push(t);
+  };
+  const serialText = String(r.serial_text || "").trim();
+  if (!serial && looksLikeSerial(serialText)) serial = serialText;
+  else addLabel(serialText);
+  addLabel(r.label_text);
+  addLabel(r.ocr_text);
+  addLabel(r.text);
+  addLabel(r.other_labels);
+  return { serial, otherLabels: labels.join("; ") };
+}
+function statusLabel(status) {
+  return { needs_review: "Needs review", pending: "Pending",
+    confirmed: "Confirmed" }[status] || String(status || "");
+}
+function reviewDate(capturedAt) {
+  if (!capturedAt) return "";
+  const d = new Date(capturedAt);
+  if (Number.isNaN(d.getTime())) return String(capturedAt).slice(0, 10);
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+function deviceRecord(r, index) {
+  const { serial, otherLabels } = serialAndLabels(r);
+  const rackMounted = lookupClass(r.class).rack_mounted;
+  const confidence = r.confidence == null || r.confidence === ""
+    ? "" : Math.round(Number(r.confidence) * 100) / 100;
+  return {
+    room: r.room || "",
+    rack: r.rack || "",
+    record: index + 1,
+    face: faceFromView(r.view),
+    device_id: "DEV-" + String(index + 1).padStart(4, "0"),
+    parent_device: rackMounted && r.rack ? r.rack : "",
+    bay: r.bay || "",
+    start_u: r.u_position ?? "",
+    height_u: r.u_height ?? "",
+    device_type: r.class || "",
+    vendor: r.vendor || r.manufacturer || "",
+    model: r.model || "",
+    serial,
+    asset_tag: r.asset_tag || r.assetTag || "",
+    hostname: r.hostname || "",
+    other_labels: otherLabels,
+    source: r.source_image || "",
+    ai_confidence: confidence,
+    status: statusLabel(r.review_status),
+    review_date: reviewDate(r.captured_at),
+  };
+}
+const DEVICE_KEYS = ["room", "rack", "record", "face", "device_id",
+  "parent_device", "bay", "start_u", "height_u", "device_type", "vendor",
+  "model", "serial", "asset_tag", "hostname", "other_labels", "source",
+  "ai_confidence", "status", "review_date"];
+function deviceRows() {
+  return state.inventory.map((r, i) => {
+    const rec = deviceRecord(r, i);
+    return DEVICE_KEYS.map((k) => rec[k]);
+  });
+}
+
+/* Space and capacity: per-room aggregates. Rack count is distinct rack
+   tags in the room (fallback: one rack per source capture when rack tags
+   are missing). Largest free block is an estimate from device U
+   positions/heights and Empty rack space detections. Room area is the
+   entered tag value when present; otherwise modelled as rack footprint
+   / 0.30 (footprint assumed 30% of room area), indicative only. */
+const SPACE_HEADERS = ["Room", "Rack", "Record", "Total U", "U used",
+  "Occupancy", "Empty racks", "Racks under 25%", "Racks over 80%",
+  "Largest free block (U)", "Room area, modelled (m\u00b2, indicative)",
+  "Rack footprint (m\u00b2, 0.6 m\u00b2 per rack)"];
+const SPACE_KEYS = ["room", "rack", "record", "total_u", "u_used",
+  "occupancy", "empty_racks", "racks_under_25", "racks_over_80",
+  "largest_free_block_u", "room_area_modelled_m2", "rack_footprint_m2"];
+const round1 = (v) => Math.round(v * 10) / 10;
+
+function largestFreeBlock(rack) {
+  const height = rack.height;
+  const candidates = [];
+  const intervals = [];
+  for (const r of rack.rows) {
+    if (r.class === "Empty rack space") {
+      if (Number(r.u_height) > 0) candidates.push(Number(r.u_height));
+      continue;
+    }
+    if (!lookupClass(r.class).rack_mounted) continue;
+    const start = Number(r.u_position), h = Number(r.u_height);
+    if (start > 0 && h > 0) {
+      intervals.push([Math.max(1, start),
+        Math.min(height, start + h - 1)]);
+    }
+  }
+  if (intervals.length) {
+    intervals.sort((a, b) => a[0] - b[0]);
+    let cursor = 1, largest = 0;
+    for (const [lo, hi] of intervals) {
+      if (lo > cursor) largest = Math.max(largest, lo - cursor);
+      cursor = Math.max(cursor, hi + 1);
+    }
+    if (cursor <= height) largest = Math.max(largest, height - cursor + 1);
+    candidates.push(largest);
+  } else if (!candidates.length) {
+    candidates.push(Math.max(0, height - rack.used));
+  }
+  return Math.min(height, Math.max(0, ...candidates));
+}
+
+function spaceCapacity() {
+  const rooms = new Map();
+  for (const r of state.inventory) {
+    const roomName = r.room || "";
+    if (!rooms.has(roomName)) {
+      rooms.set(roomName, { room: roomName, racks: new Map(), area: "" });
+    }
+    const room = rooms.get(roomName);
+    if (room.area === "" && Number(r.room_area) > 0) {
+      room.area = Number(r.room_area);
+    }
+    const rackKey = r.rack || ("capture:" + (r.source_image || "untagged"));
+    if (!room.racks.has(rackKey)) {
+      room.racks.set(rackKey, { height: 42, used: 0, rows: [] });
+    }
+    const rack = room.racks.get(rackKey);
+    rack.rows.push(r);
+    if (Number(r.rack_height) > 0) rack.height = Number(r.rack_height);
+    if (lookupClass(r.class).rack_mounted &&
+        r.class !== "Rack cabinet" && r.class !== "Empty rack space") {
+      rack.used += Number(r.u_height) || 0;
+    }
+  }
+  return [...rooms.values()].map((room) => {
+    const racks = [...room.racks.values()].map((rack) => ({
+      ...rack, used: Math.min(rack.height, rack.used),
+    }));
+    const rackCount = racks.length;
+    const totalU = racks.reduce((n, r) => n + r.height, 0);
+    const usedU = racks.reduce((n, r) => n + r.used, 0);
+    const footprint = round1(rackCount * 0.6);
+    return {
+      room: room.room,
+      rack: rackCount === 1 ? "1 rack" : `${rackCount} racks`,
+      record: rackCount,
+      total_u: totalU,
+      u_used: usedU,
+      occupancy: totalU ? round1(usedU / totalU * 100) : 0,
+      empty_racks: racks.filter((r) => r.used === 0).length,
+      racks_under_25: racks.filter((r) =>
+        r.height && r.used / r.height < 0.25).length,
+      racks_over_80: racks.filter((r) =>
+        r.height && r.used / r.height > 0.8).length,
+      largest_free_block_u: racks.length
+        ? Math.max(...racks.map(largestFreeBlock)) : 0,
+      room_area_modelled_m2: room.area !== ""
+        ? round1(room.area) : round1(footprint / 0.30),
+      rack_footprint_m2: footprint,
+    };
+  });
+}
+function spaceRows() {
+  return spaceCapacity().map((rec) => SPACE_KEYS.map((k) => rec[k]));
+}
+
+/* Cabling: one row per Room + Rack + Face group. The detector has no
+   cable class and pixel colour share does not map to cable counts
+   (validated on test images: saturated blue was 7.3% of pixels from
+   about four cables; grey/white is equipment and walls), so Cables
+   seen is left blank for manual entry, Cable observations is 0, and
+   the rating is "not assessed" rather than a fabricated judgement. */
+const CABLING_HEADERS = ["Room", "Rack", "Record", "Face",
+  "Cable observations", "Cable-management rating",
+  "Cables seen (colour ~count)", "Active devices", "With legible label",
+  "Labelled %", "Label observations"];
+const CABLING_KEYS = ["room", "rack", "record", "face",
+  "cable_observations", "cable_management_rating", "cables_seen",
+  "active_devices", "with_legible_label", "labelled_percent",
+  "label_observations"];
+const ACTIVE_DEVICE_TYPES = new Set(["Server", "Network switch", "Router",
+  "Firewall", "Optical transport shelf", "Patch panel", "Storage array",
+  "KVM console", "PDU", "UPS", "Rectifier"]);
+function isActiveDevice(r) { return ACTIVE_DEVICE_TYPES.has(r.class); }
+function hasLegibleLabel(r) {
+  const { serial, otherLabels } = serialAndLabels(r);
+  return Boolean(serial || otherLabels);
+}
+function rackLabel(room, record) {
+  if (room && record) return `${room} / ${record}`;
+  return record || room || "";
+}
+function cabling() {
+  const groups = new Map();
+  for (const r of state.inventory) {
+    const face = faceFromView(r.view).toLowerCase();
+    const key = [r.room || "", r.rack || "", face].join("\u0000");
+    if (!groups.has(key)) {
+      groups.set(key, { room: r.room || "", record: r.rack || "",
+        face, rows: [] });
+    }
+    groups.get(key).rows.push(r);
+  }
+  return [...groups.values()].map((g) => {
+    const active = g.rows.filter(isActiveDevice);
+    const legible = active.filter(hasLegibleLabel).length;
+    const ocrPresent = g.rows.some((r) =>
+      String(r.capture_label_text || "").trim());
+    return {
+      room: g.room,
+      rack: rackLabel(g.room, g.record),
+      record: g.record,
+      face: g.face,
+      cable_observations: 0,
+      cable_management_rating: "not assessed",
+      cables_seen: "",
+      active_devices: active.length,
+      with_legible_label: legible,
+      labelled_percent: active.length
+        ? round1(legible / active.length * 100) : "",
+      label_observations: ocrPresent && legible === 0 ? 1 : 0,
+    };
+  });
+}
+function cablingRows() {
+  return cabling().map((rec) => CABLING_KEYS.map((k) => rec[k]));
+}
+
+/* Anomalies: evidence-based findings only. Loose-cabling detection
+   needs a dedicated model and site photos; it is not claimed here. */
+const ANOMALY_HEADERS = ["Room", "Rack", "Record", "U range", "Anomaly",
+  "Severity", "Observation (AI, on the photo)", "Photo face", "Photo ID",
+  "Recommendation", "AI kind"];
+const ANOMALY_KEYS = ["room", "rack", "record", "u_range", "anomaly",
+  "severity", "observation", "photo_face", "photo_id", "recommendation",
+  "ai_kind"];
+function photoId(r) {
+  const text = `${r.source_image || ""}|${r.capture_id || ""}`;
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) {
+    hash ^= text.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(16).padStart(8, "0").slice(0, 7);
+}
+function uRange(r) {
+  const start = Number(r.u_position), h = Number(r.u_height);
+  if (!(start > 0)) return "-";
+  return h > 1 ? `U${start}-U${start + h - 1}` : `U${start}`;
+}
+function anomalies() {
+  const out = [];
+  const add = (r, anomaly, severity, observation, recommendation, kind) => {
+    out.push({
+      room: r.room || "", rack: rackLabel(r.room || "", r.rack || ""),
+      record: r.rack || "", u_range: uRange(r), anomaly, severity,
+      observation, photo_face: faceFromView(r.view).toLowerCase(),
+      photo_id: photoId(r), recommendation, ai_kind: kind,
+    });
+  };
+  for (const r of state.inventory) {
+    if (r.review_status === "needs_review") {
+      const conf = r.confidence == null ? "unknown"
+        : Number(r.confidence).toFixed(2);
+      add(r, "Low-confidence detection", "Medium",
+        `${r.class} detected at ${conf} confidence, below review threshold.`,
+        "Verify on site and confirm or correct the record.",
+        "low_confidence_detection");
+    }
+    if (isActiveDevice(r) && !hasLegibleLabel(r)) {
+      add(r, "Unlabelled active device", "Medium",
+        `${r.class} with no legible label in the photo.`,
+        "Fit or photograph an asset label; record serial and asset tag.",
+        "unlabelled_active_device");
+    }
+    if (r.class === "Empty rack space") {
+      const h = Number(r.u_height) || 0;
+      const rackH = Number(r.rack_height) || 42;
+      if (h >= 8 || (rackH && h / rackH >= 0.25)) {
+        add(r, "Large empty rack space", "Low",
+          `Contiguous empty rack space of about ${h}U.`,
+          "Record as available capacity; fit blanking panels where airflow requires.",
+          "large_empty_space");
+      }
+    }
+  }
+  // Capacity anomalies per Room + Rack.
+  const racks = new Map();
+  for (const r of state.inventory) {
+    const key = [r.room || "", r.rack || ""].join("\u0000");
+    if (!racks.has(key)) {
+      racks.set(key, { room: r.room || "", rack: r.rack || "",
+        height: 42, used: 0, first: r });
+    }
+    const rack = racks.get(key);
+    if (Number(r.rack_height) > 0) rack.height = Number(r.rack_height);
+    if (lookupClass(r.class).rack_mounted &&
+        r.class !== "Rack cabinet" && r.class !== "Empty rack space") {
+      rack.used += Number(r.u_height) || 0;
+    }
+  }
+  for (const rack of racks.values()) {
+    const used = Math.min(rack.height, rack.used);
+    const pct = rack.height ? used / rack.height * 100 : 0;
+    if (pct > 80) {
+      add(rack.first, "Rack over 80% occupied", "Medium",
+        `Rack occupancy is ${round1(pct)}% (${used}U of ${rack.height}U used).`,
+        "Plan capacity relief or additional rack space.",
+        "rack_over_80_percent");
+    } else if (pct < 25) {
+      add(rack.first, "Rack under 25% occupied", "Low",
+        `Rack occupancy is ${round1(pct)}% (${used}U of ${rack.height}U used).`,
+        "Review consolidation or record as available capacity.",
+        "rack_under_25_percent");
+    }
+  }
+  // Missing location tags, one per capture group.
+  const seen = new Set();
+  for (const r of state.inventory) {
+    if (r.room && r.rack) continue;
+    const key = [r.source_image || "", r.capture_id || "",
+      r.room || "", r.rack || ""].join("\u0000");
+    if (seen.has(key)) continue;
+    seen.add(key);
+    add(r, "Missing location tags", "Medium",
+      "Capture has no room/rack tag.",
+      "Tag the capture with room and rack before issuing the report.",
+      "missing_location_tags");
+  }
+  const rank = { High: 0, Medium: 1, Low: 2 };
+  return out.sort((a, b) => (rank[a.severity] - rank[b.severity]) ||
+    a.room.localeCompare(b.room) || a.record.localeCompare(b.record));
+}
+function anomalyRows() {
+  return anomalies().map((rec) => ANOMALY_KEYS.map((k) => rec[k]));
+}
+
 function download(filename, content, type) {
   const blob = content instanceof Blob ? content : new Blob([content], { type });
   const url = URL.createObjectURL(blob);
@@ -576,10 +941,14 @@ function download(filename, content, type) {
   setTimeout(() => URL.revokeObjectURL(url), 4000);
 }
 function exportCsv() {
-  const cell = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
-  const lines = [EXPORT_FIELDS.map(([, h]) => cell(h)).join(",")].concat(
-    state.inventory.map((r) =>
-      EXPORT_FIELDS.map(([k]) => cell(r[k])).join(",")));
+  const cell = (v, key) => {
+    const text = key === "ai_confidence" && typeof v === "number"
+      ? v.toFixed(2) : String(v ?? "");
+    return `"${text.replace(/"/g, '""')}"`;
+  };
+  const lines = [DEVICE_HEADERS.map((h) => cell(h)).join(",")].concat(
+    deviceRows().map((row) =>
+      row.map((v, i) => cell(v, DEVICE_KEYS[i])).join(",")));
   download("inventory.csv", lines.join("\n"), "text/csv");
 }
 function exportJson() {
@@ -589,7 +958,11 @@ function exportJson() {
     summary: { total_items: s.total, needs_review: s.review,
       by_equipment_type: Object.fromEntries(
         s.types.map((t) => [t, s.counts[t] || 0])) },
-    items: state.inventory,
+    devices: state.inventory.map((r, i) => deviceRecord(r, i)),
+    space_and_capacity: spaceCapacity(),
+    cabling: cabling(),
+    anomalies: anomalies(),
+    items: state.inventory.map((r, i) => ({ ...r, ...deviceRecord(r, i) })),
   }, null, 2), "application/json");
 }
 
@@ -640,7 +1013,7 @@ function zipStore(files) {
 }
 const xmlEsc = (v) => String(v ?? "").replace(/&/g, "&amp;")
   .replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-function sheetXml(rows, widths) {
+function sheetXml(rows, widths, formatCols = {}) {
   const colName = (i) => {
     let s = ""; i++;
     while (i > 0) { const m = (i - 1) % 26; s = String.fromCharCode(65 + m) + s; i = (i - m - 1) / 26; }
@@ -650,7 +1023,8 @@ function sheetXml(rows, widths) {
     `<col min="${i + 1}" max="${i + 1}" width="${w}" customWidth="1"/>`).join("");
   const body = rows.map((row, r) => `<row r="${r + 1}">` + row.map((v, c) => {
     const ref = colName(c) + (r + 1);
-    const style = r === 0 ? ' s="1"' : "";
+    const style = r === 0 ? ' s="1"'
+      : formatCols[c] ? ` s="${formatCols[c]}"` : "";
     return typeof v === "number" && Number.isFinite(v)
       ? `<c r="${ref}"${style}><v>${v}</v></c>`
       : `<c r="${ref}"${style} t="inlineStr"><is><t xml:space="preserve">${xmlEsc(v)}</t></is></c>`;
@@ -660,28 +1034,35 @@ function sheetXml(rows, widths) {
 }
 function exportExcel() {
   const s = inventorySummary();
-  const summaryRows = [["Equipment Type", "Count"],
+  const summaryRows = [["Device type", "Count"],
     ...s.types.map((t) => [t, s.counts[t] || 0]),
     ["Total items", s.total], ["Needs review", s.review]];
-  const detailRows = [EXPORT_FIELDS.map(([, h]) => h),
-    ...state.inventory.map((r) => EXPORT_FIELDS.map(([k]) => {
-      const v = r[k];
-      return typeof v === "number" ? Math.round(v * 1000) / 1000 : (v ?? "");
-    }))];
+  const detailRows = [DEVICE_HEADERS, ...deviceRows()];
+  const spaceDetailRows = [SPACE_HEADERS, ...spaceRows()];
+  const cablingDetailRows = [CABLING_HEADERS, ...cablingRows()];
+  const anomalyDetailRows = [ANOMALY_HEADERS, ...anomalyRows()];
   const files = [
     ["[Content_Types].xml", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/worksheets/sheet2.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>`],
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/worksheets/sheet2.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/worksheets/sheet3.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/worksheets/sheet4.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/worksheets/sheet5.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>`],
     ["_rels/.rels", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>`],
     ["xl/workbook.xml", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Summary" sheetId="1" r:id="rId1"/><sheet name="Inventory" sheetId="2" r:id="rId2"/></sheets></workbook>`],
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Summary" sheetId="1" r:id="rId1"/><sheet name="Devices" sheetId="2" r:id="rId2"/><sheet name="Space and capacity" sheetId="3" r:id="rId3"/><sheet name="Cabling" sheetId="4" r:id="rId4"/><sheet name="Anomalies" sheetId="5" r:id="rId5"/></sheets></workbook>`],
     ["xl/_rels/workbook.xml.rels", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/><Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>`],
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/><Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet3.xml"/><Relationship Id="rId4" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet4.xml"/><Relationship Id="rId5" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet5.xml"/><Relationship Id="rId6" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>`],
     ["xl/styles.xml", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/></cellXfs></styleSheet>`],
+<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="1"><numFmt numFmtId="164" formatCode="0.0"/></numFmts><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="4"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/><xf numFmtId="2" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/></cellXfs></styleSheet>`],
     ["xl/worksheets/sheet1.xml", sheetXml(summaryRows, [28, 12])],
     ["xl/worksheets/sheet2.xml", sheetXml(detailRows,
-      [16, 16, 10, 12, 10, 20, 12, 12, 12, 10, 22, 26, 14, 22])],
+      [18, 12, 10, 10, 12, 14, 10, 10, 10, 20, 16, 18, 20, 14, 20, 24, 26,
+        14, 14, 13], { 17: 2 })],
+    ["xl/worksheets/sheet3.xml", sheetXml(spaceDetailRows,
+      [20, 12, 10, 10, 10, 12, 12, 16, 15, 20, 34, 34],
+      { 5: 3, 10: 3, 11: 3 })],
+    ["xl/worksheets/sheet4.xml", sheetXml(cablingDetailRows,
+      [20, 24, 14, 10, 18, 24, 28, 15, 18, 12, 18], { 9: 3 })],
+    ["xl/worksheets/sheet5.xml", sheetXml(anomalyDetailRows,
+      [20, 24, 14, 12, 28, 12, 52, 12, 12, 52, 26])],
   ];
   download("inventory.xlsx", zipStore(files));
 }
@@ -699,7 +1080,11 @@ function loadSample() {
       site: "SAMPLE Site (sample data)", room: "Sample Hall", row: "A",
       rack: "A-01", view: name === "HVAC unit" ? "hvac" : "front",
       class: name, category, confidence, u_position: u, u_height: 1,
-      serial_text: "", bbox_x: null, bbox_y: null, bbox_width: null,
+      vendor: "", model: "", asset_tag: "", hostname: "",
+      room_area: "", rack_height: 42,
+      serial: "", label_text: "", serial_text: "",
+      capture_id: "", capture_label_text: "",
+      bbox_x: null, bbox_y: null, bbox_width: null,
       bbox_height: null, source_image: "SAMPLE (sample data)",
       review_status: confidence < 0.5 ? "needs_review" : "pending",
       captured_at: new Date().toISOString(),

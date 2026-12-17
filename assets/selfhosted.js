@@ -179,16 +179,24 @@ const SelfHosted = (() => {
     try {
       if (!window.Tesseract) await loadScript(VENDOR + "tesseract.min.js");
       if (!ocrWorker) {
-        ocrWorker = await window.Tesseract.createWorker("eng", 1, {
-          workerPath: VENDOR + "worker.min.js",
-          corePath: VENDOR + "tesseract-core-simd-lstm.wasm.js",
-          langPath: VENDOR,
-          gzip: true,
-          cacheMethod: "none",
-          logger: () => {},
-        });
+        ocrWorker = await Promise.race([
+          window.Tesseract.createWorker("eng", 1, {
+            workerPath: VENDOR + "worker.min.js",
+            corePath: VENDOR + "tesseract-core-simd-lstm.wasm.js",
+            langPath: VENDOR,
+            gzip: true,
+            cacheMethod: "none",
+            logger: () => {},
+          }),
+          new Promise((_, reject) =>
+            setTimeout(() => reject(new Error("OCR timeout")), 20000)),
+        ]);
       }
-      const { data } = await ocrWorker.recognize(dataUrl);
+      const { data } = await Promise.race([
+        ocrWorker.recognize(dataUrl),
+        new Promise((_, reject) =>
+          setTimeout(() => reject(new Error("OCR timeout")), 20000)),
+      ]);
       return (data && data.text ? data.text : "").trim();
     } catch (_) {
       return "";
