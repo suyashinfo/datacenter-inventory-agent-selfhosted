@@ -25,6 +25,8 @@ const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({
   "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
 }[c]));
+const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+const MAX_BULK_FILES = 100; // files accepted in one selection/drop
 
 /* ---------------- taxonomy ---------------- */
 // Fallback if taxonomy.json cannot be fetched (e.g. opened via file://).
@@ -86,7 +88,7 @@ function saveSettings() {
   localStorage.setItem(LS.key, $("api-key").value.trim());
   localStorage.setItem(LS.workspace, $("workspace").value.trim());
   localStorage.setItem(LS.workflow, $("workflow-id").value.trim());
-  setStatus("settings-status", "Saved in this browser.", "ok");
+  setStatus("settings-status", "Settings saved.", "ok");
 }
 
 function setStatus(id, message, kind = "") {
@@ -116,18 +118,18 @@ function setEngine(engine, persist = true) {
   $("engine-roboflow").classList.toggle("hidden", state.engine !== "roboflow");
   if (state.engine === "selfhosted") {
     $("connect-hint").textContent =
-      "Self-hosted model: detection runs entirely in this browser. No API key, no server, photos never leave your device.";
-    $("engine-name").textContent = "Self-hosted model";
-    $("engine-meta").textContent = "7 classes \u00b7 runs in your browser \u00b7 no API key";
-    $("engine-badge").textContent = "Self-hosted model";
-    $("sidebar-note").innerHTML = "Self-hosted detection.<br>Photos never leave this browser.";
+      "Detection model included with the application.";
+    $("engine-name").textContent = "Built-in model";
+    $("engine-meta").textContent = "7 classes";
+    $("engine-badge").textContent = "Built-in model";
+    $("sidebar-note").textContent = "Model included with the application.";
   } else {
     $("connect-hint").textContent =
-      "Your API key is stored only in this browser and sent only to Roboflow. It is never uploaded anywhere else.";
+      "Enter the Roboflow workspace and workflow details.";
     $("engine-name").textContent = "Data Center Inventory Pro";
-    $("engine-meta").textContent = "17 classes \u00b7 OCR labels \u00b7 confidence filtered";
-    $("engine-badge").textContent = "Roboflow Workflow";
-    $("sidebar-note").innerHTML = "Powered by Roboflow Workflows.<br>Your key never leaves this browser.";
+    $("engine-meta").textContent = "17 classes \u00b7 label text";
+    $("engine-badge").textContent = "Roboflow workflow";
+    $("sidebar-note").textContent = "Workflow: Data Center Inventory Pro";
   }
 }
 
@@ -196,14 +198,16 @@ function currentTags() {
 }
 
 let captureSeq = 0;
-function addCapture(name, dataUrl, width, height) {
-  state.captures.push({
+function addCapture(name, dataUrl, width, height, opts = {}) {
+  const capture = {
     id: ++captureSeq, name, dataUrl, width, height,
     tags: currentTags(), status: "queued", detections: [], annotatedUrl: null,
-  });
-  renderCaptures();
+  };
+  state.captures.push(capture);
+  if (opts.render !== false) renderCaptures();
   const runBtn = document.getElementById("run-all");
   if (runBtn) runBtn.disabled = state.captures.length === 0;
+  return capture;
 }
 
 function readImageFile(file) {
@@ -256,58 +260,85 @@ async function extractVideoFrames(file) {
 }
 
 async function handleFiles(fileList) {
-  const files = [...fileList];
-  if (!files.length) return;
-  setStatus("run-status", `Loading ${files.length} file(s)...`);
-  for (const file of files) {
+  const selected = [...fileList];
+  if (!selected.length) return;
+  const files = selected.slice(0, MAX_BULK_FILES);
+  let added = 0, skipped = selected.length - files.length, failed = 0;
+  for (let i = 0; i < files.length; i++) {
+    const file = files[i];
+    setStatus("run-status",
+      `Loading file ${i + 1} of ${files.length}: ${file.name}`);
     try {
       if (file.type.startsWith("video/")) {
         for (const frame of await extractVideoFrames(file)) {
-          addCapture(frame.name, frame.dataUrl, frame.width, frame.height);
+          if (added >= MAX_BULK_FILES) { skipped++; continue; }
+          addCapture(frame.name, frame.dataUrl, frame.width, frame.height,
+            { render: false });
+          added++;
         }
       } else if (file.type.startsWith("image/")) {
         const img = await readImageFile(file);
-        addCapture(file.name, img.dataUrl, img.width, img.height);
+        addCapture(file.name, img.dataUrl, img.width, img.height,
+          { render: false });
+        added++;
+      } else {
+        skipped++;
       }
-    } catch (err) {
-      setStatus("run-status", String(err.message || err), "error");
+    } catch (_) {
+      failed++; // one unreadable file must not stop the batch
     }
   }
-  setStatus("run-status", `${state.captures.length} capture(s) queued.`, "ok");
+  renderCaptures();
+  const notes = [];
+  if (skipped) notes.push(`${plural(skipped, "file")} skipped`);
+  if (failed) notes.push(`${plural(failed, "file")} could not be read`);
+  setStatus("run-status",
+    `${plural(state.captures.length, "capture")} queued.` +
+    (notes.length ? ` (${notes.join("; ")}.)` : ""),
+    failed ? "error" : "ok");
   $("run-all").disabled = state.captures.length === 0;
 }
 
+function captureCardHtml(cap) {
+  const boxes = (!cap.annotatedUrl && cap.detections.length)
+    ? cap.detections.map((d) => {
+        const [l, t, r, b] = bounds(d);
+        const style = `left:${l / cap.width * 100}%;top:${t / cap.height * 100}%;` +
+          `width:${(r - l) / cap.width * 100}%;height:${(b - t) / cap.height * 100}%`;
+        return `<div class="box" style="${style}"><span>${esc(d.class)}</span></div>`;
+      }).join("")
+    : "";
+  const stateText = {
+    queued: "Queued", running: "Processing...",
+    done: `Complete: ${plural(cap.detections.length, "item")}`,
+    error: "Error: " + (cap.error || "request failed"),
+  }[cap.status];
+  return `<div class="capture" data-capture-id="${cap.id}">
+    <div class="thumb-wrap">
+      <img class="thumb" loading="lazy" decoding="async" src="${cap.annotatedUrl || cap.dataUrl}" alt="${esc(cap.name)}">
+      ${boxes}
+    </div>
+    <div class="meta">
+      <div><strong>${esc(cap.name)}</strong></div>
+      <div class="tags">${esc([cap.tags.site, cap.tags.room, cap.tags.row,
+        cap.tags.rack, cap.tags.view].filter(Boolean).join(" / ") || "untagged")}</div>
+      <div class="state ${cap.status}">${esc(stateText)}</div>
+      ${cap.labelsText ? `<div class="tags">Label text: ${esc(cap.labelsText.slice(0, 120))}</div>` : ""}
+    </div>
+  </div>`;
+}
+
 function renderCaptures() {
-  const list = $("capture-list");
-  list.innerHTML = state.captures.map((cap) => {
-    const boxes = (!cap.annotatedUrl && cap.detections.length)
-      ? cap.detections.map((d) => {
-          const [l, t, r, b] = bounds(d);
-          const style = `left:${l / cap.width * 100}%;top:${t / cap.height * 100}%;` +
-            `width:${(r - l) / cap.width * 100}%;height:${(b - t) / cap.height * 100}%`;
-          return `<div class="box" style="${style}"><span>${esc(d.class)}</span></div>`;
-        }).join("")
-      : "";
-    const stateText = {
-      queued: "Queued", running: "Running detection...",
-      done: `Done: ${cap.detections.length} item(s)`,
-      error: "Error: " + (cap.error || "request failed"),
-    }[cap.status];
-    return `<div class="capture">
-      <div class="thumb-wrap">
-        <img class="thumb" src="${cap.annotatedUrl || cap.dataUrl}" alt="${esc(cap.name)}">
-        ${boxes}
-      </div>
-      <div class="meta">
-        <div><strong>${esc(cap.name)}</strong></div>
-        <div class="tags">${esc([cap.tags.site, cap.tags.room, cap.tags.row,
-          cap.tags.rack, cap.tags.view].filter(Boolean).join(" / ") || "untagged")}</div>
-        <div class="state ${cap.status}">${esc(stateText)}</div>
-        ${cap.labelsText ? `<div class="tags">OCR: ${esc(cap.labelsText.slice(0, 120))}</div>` : ""}
-      </div>
-    </div>`;
-  }).join("");
+  $("capture-list").innerHTML = state.captures.map(captureCardHtml).join("");
   $("run-all").disabled = state.captures.length === 0;
+}
+
+/* Update one card in place so a 100-capture run does not re-render
+   (and re-decode) every thumbnail after each capture. */
+function updateCaptureCard(cap) {
+  const el = document.querySelector(`[data-capture-id="${cap.id}"]`);
+  if (el) el.outerHTML = captureCardHtml(cap);
+  else renderCaptures();
 }
 
 /* ---------------- workflow run ---------------- */
@@ -325,7 +356,7 @@ async function runWorkflow(capture) {
   const apiKey = $("api-key").value.trim();
   const workspace = $("workspace").value.trim() || CFG.workspace;
   const workflowId = $("workflow-id").value.trim() || CFG.workflowId;
-  if (!apiKey) throw new Error("Enter your Roboflow API key first (step 1).");
+  if (!apiKey) throw new Error("Enter a Roboflow API key in step 1.");
   const endpoint = `${CFG.apiBase || "https://serverless.roboflow.com"}` +
     `/${workspace}/workflows/${workflowId}`;
   const base64 = capture.dataUrl.split(",")[1];
@@ -348,7 +379,7 @@ async function runWorkflow(capture) {
   return outputs;
 }
 
-function addDetectionsToInventory(capture, detections) {
+function addDetectionsToInventory(capture, detections, opts = {}) {
   const totalU = parseInt($("rack-total-u").value, 10) || 42;
   const threshold = parseFloat($("review-threshold").value);
   const reviewThreshold = Number.isNaN(threshold) ? 0.5 : threshold;
@@ -389,7 +420,7 @@ function addDetectionsToInventory(capture, detections) {
     state.inventory.push(row);
   }
   persistInventory();
-  renderInventory();
+  if (opts.render !== false) renderInventory();
 }
 
 async function runSelfHosted(capture) {
@@ -409,16 +440,20 @@ async function runSelfHosted(capture) {
 async function runAll() {
   saveSettings();
   if (state.engine === "roboflow" && !$("api-key").value.trim()) {
-    setStatus("run-status", "Connect first: paste your Roboflow API key in step 1, save settings, then run.", "error");
+    setStatus("run-status", "Enter a Roboflow API key in step 1, then run inventory.", "error");
     document.getElementById("settings-card").scrollIntoView({ behavior: "smooth" });
     return;
   }
   $("run-all").disabled = true;
+  const total = state.captures.length;
   let done = 0, failed = 0;
-  for (const capture of state.captures) {
+  for (let i = 0; i < total; i++) {
+    const capture = state.captures[i];
     if (capture.status === "done") { done++; continue; }
     capture.status = "running";
-    renderCaptures();
+    updateCaptureCard(capture);
+    setStatus("run-status",
+      `Processing capture ${i + 1} of ${total}: ${capture.name}`);
     try {
       const outputs = state.engine === "selfhosted"
         ? await runSelfHosted(capture)
@@ -434,18 +469,21 @@ async function runAll() {
           ? outValue : "data:image/jpeg;base64," + outValue;
       }
       capture.status = "done";
-      addDetectionsToInventory(capture, detections);
+      addDetectionsToInventory(capture, detections, { render: false });
       done++;
     } catch (err) {
       capture.status = "error";
       capture.error = String(err.message || err);
-      failed++;
+      failed++; // continue with the rest of the batch
     }
-    renderCaptures();
+    updateCaptureCard(capture);
+    if ((i + 1) % 10 === 0) renderInventory();
   }
+  renderInventory();
   $("run-all").disabled = false;
   setStatus("run-status",
-    `Finished: ${done} capture(s) processed${failed ? `, ${failed} failed` : ""}.`,
+    `Complete: ${plural(done, "capture")} processed` +
+    (failed ? `, ${failed} failed` : "") + ".",
     failed ? "error" : "ok");
 }
 
@@ -535,11 +573,11 @@ function loadSample() {
   ];
   for (const [name, category, confidence, u] of sample) {
     state.inventory.push({
-      site: "SAMPLE Site (demo data)", room: "Sample Hall", row: "A",
+      site: "SAMPLE Site (sample data)", room: "Sample Hall", row: "A",
       rack: "A-01", view: name === "HVAC unit" ? "hvac" : "front",
       class: name, category, confidence, u_position: u, u_height: 1,
       serial_text: "", bbox_x: null, bbox_y: null, bbox_width: null,
-      bbox_height: null, source_image: "SAMPLE (demo data, not a real detection)",
+      bbox_height: null, source_image: "SAMPLE (sample data)",
       review_status: confidence < 0.5 ? "needs_review" : "pending",
       captured_at: new Date().toISOString(),
     });
@@ -567,7 +605,7 @@ function loadSample() {
     }
   }
   $("run-all").disabled = false;
-  setStatus("run-status", "Sample demo data loaded, with 3 demo captures queued. Run inventory to try the engine. Clear sample data before real use.", "ok");
+  setStatus("run-status", "Sample data loaded. 3 sample captures queued.", "ok");
 }
 
 /* ---------------- wiring ---------------- */
@@ -584,7 +622,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   $("clear-key").addEventListener("click", () => {
     localStorage.removeItem(LS.key);
     $("api-key").value = "";
-    setStatus("settings-status", "API key forgotten.", "ok");
+    setStatus("settings-status", "API key cleared.", "ok");
   });
 
   const dropzone = $("dropzone");
@@ -593,7 +631,11 @@ document.addEventListener("DOMContentLoaded", async () => {
   dropzone.addEventListener("keydown", (e) => {
     if (e.key === "Enter" || e.key === " ") fileInput.click();
   });
-  fileInput.addEventListener("change", () => handleFiles(fileInput.files));
+  fileInput.addEventListener("change", () => {
+    const files = [...fileInput.files];
+    fileInput.value = "";
+    handleFiles(files);
+  });
   for (const event of ["dragover", "dragenter"]) {
     dropzone.addEventListener(event, (e) => {
       e.preventDefault();
@@ -695,7 +737,7 @@ async function startPhoneReceiver() {
     const url = location.origin + location.pathname + "?phone=" + encodeURIComponent(id);
     $("phone-qr").innerHTML = "";
     new QRCode($("phone-qr"), { text: url, width: 210, height: 210, colorDark: "#14161f" });
-    status("Strict self-hosted mode: phone-link signalling is an external connection and is blocked. Switch to the Roboflow engine (external features) to use phone capture, or use File / Webcam here.", "error");
+    status("Phone capture is unavailable with the built-in model selected. Select the Roboflow workflow tab to use phone capture, or use File / Webcam.", "error");
     return;
   }
   if (phonePeer) phonePeer.destroy();
@@ -711,7 +753,7 @@ async function startPhoneReceiver() {
     conn.on("data", (msg) => {
       if (msg && msg.dataUrl) {
         addCapture(msg.name || "phone-capture.jpg", msg.dataUrl, msg.width || 0, msg.height || 0);
-        status(`Received ${msg.name || "photo"} from phone. ${state.captures.length} capture(s) queued.`, "ok");
+        status(`Received ${msg.name || "photo"} from phone. ${plural(state.captures.length, "capture")} queued.`, "ok");
       }
     });
     conn.on("close", () => status("Phone disconnected. Scan again to reconnect."));
@@ -837,7 +879,7 @@ function captureNetwork() {
       setStatus("network-status", "Stream not ready yet.", "error");
       return;
     }
-    setStatus("network-status", `Frame captured. ${state.captures.length} capture(s) queued.`, "ok");
+    setStatus("network-status", `Frame captured. ${plural(state.captures.length, "capture")} queued.`, "ok");
   } catch (_) {
     setStatus("network-status", "Frame capture blocked by cross-origin rules on that camera. Use a snapshot URL with CORS enabled, or the File source.", "error");
   }
@@ -853,7 +895,7 @@ async function addImageUrl() {
     const blob = await resp.blob();
     const img = await readImageFile(new File([blob], "url-image.jpg", { type: blob.type }));
     addCapture(url.split("/").pop().split("?")[0] || "url-image.jpg", img.dataUrl, img.width, img.height);
-    setStatus("image-url-status", `Image added. ${state.captures.length} capture(s) queued.`, "ok");
+    setStatus("image-url-status", `Image added. ${plural(state.captures.length, "capture")} queued.`, "ok");
   } catch (err) {
     setStatus("image-url-status", "Could not load that image (" + err.message + "). The host may block cross-origin access.", "error");
   }
@@ -885,7 +927,7 @@ function initSources() {
     const v = $("webcam-video");
     if (!v.videoWidth) { setStatus("webcam-status", "Camera not ready yet.", "error"); return; }
     frameToCapture(v, "webcam-capture.jpg");
-    setStatus("webcam-status", `Photo captured. ${state.captures.length} capture(s) queued.`, "ok");
+    setStatus("webcam-status", `Photo captured. ${plural(state.captures.length, "capture")} queued.`, "ok");
   });
   $("phone-new-code").addEventListener("click", startPhoneReceiver);
   $("network-connect").addEventListener("click", connectNetwork);

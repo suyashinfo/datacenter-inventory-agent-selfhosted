@@ -29,7 +29,7 @@ const SelfHosted = (() => {
 
   async function fetchWithProgress(url, onProgress) {
     const res = await fetch(url);
-    if (!res.ok) throw new Error("Model download failed: HTTP " + res.status);
+    if (!res.ok) throw new Error("Model load failed: HTTP " + res.status);
     const total = Number(res.headers.get("Content-Length")) || 0;
     if (!res.body || !total) return new Uint8Array(await res.arrayBuffer());
     const reader = res.body.getReader();
@@ -54,7 +54,7 @@ const SelfHosted = (() => {
     if (sessionPromise) return sessionPromise;
     sessionPromise = (async () => {
       if (!window.ort) {
-        if (onProgress) onProgress(0.02, "Loading inference runtime...");
+        if (onProgress) onProgress(0.02, "Loading model...");
         await loadScript(VENDOR + "ort.min.js");
       }
       window.ort.env.wasm.wasmPaths = new URL(VENDOR, location.href).href;
@@ -63,13 +63,13 @@ const SelfHosted = (() => {
         const metaRes = await fetch(cfg().metaUrl || "assets/model/model.json");
         if (metaRes.ok) meta = await metaRes.json();
       } catch (_) { /* fall back to config classes */ }
-      if (onProgress) onProgress(0.05, "Downloading self-hosted model...");
+      if (onProgress) onProgress(0.05, "Loading model...");
       const bytes = await fetchWithProgress(
         cfg().modelUrl || "assets/model/dcia-yolo11n.onnx",
         (frac, received, total) => {
           if (onProgress) {
             onProgress(0.05 + frac * 0.85,
-              `Downloading self-hosted model... ${(received / 1048576).toFixed(1)} / ${(total / 1048576).toFixed(1)} MB`);
+              `Loading model... ${(received / 1048576).toFixed(1)} / ${(total / 1048576).toFixed(1)} MB`);
           }
         });
       if (onProgress) onProgress(0.92, "Preparing model...");
@@ -77,7 +77,7 @@ const SelfHosted = (() => {
         executionProviders: ["wasm"],
         graphOptimizationLevel: "all",
       });
-      if (onProgress) onProgress(1, "Self-hosted model ready. No API key needed.");
+      if (onProgress) onProgress(1, "Model ready.");
       return session;
     })();
     try {
