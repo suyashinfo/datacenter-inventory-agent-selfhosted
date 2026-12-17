@@ -120,7 +120,7 @@ function setEngine(engine, persist = true) {
     $("connect-hint").textContent =
       "Detection model included with the application.";
     $("engine-name").textContent = "Built-in model";
-    $("engine-meta").textContent = "7 classes";
+    $("engine-meta").textContent = "10 classes";
     $("engine-badge").textContent = "Built-in model";
     $("sidebar-note").textContent = "Model included with the application.";
   } else {
@@ -551,7 +551,8 @@ const EXPORT_FIELDS = [
   ["captured_at", "Captured At"],
 ];
 const EQUIPMENT_TYPES = ["Server", "Network switch", "Router", "Firewall",
-  "Patch panel", "Rack cabinet", "Empty rack space"];
+  "Patch panel", "Rack cabinet", "Empty rack space", "HVAC unit", "PDU",
+  "Battery string"];
 
 function inventorySummary() {
   const counts = {};

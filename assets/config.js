@@ -14,7 +14,8 @@ window.DCIA_CONFIG = {
     confidenceThreshold: 0.3,
     classes: [
       "Server", "Network switch", "Router", "Firewall",
-      "Patch panel", "Rack cabinet", "Empty rack space",
+      "Patch panel", "Rack cabinet", "Empty rack space", "HVAC unit",
+      "PDU", "Battery string",
     ],
   },
   // Optional Roboflow engine (visitor supplies their own key).
