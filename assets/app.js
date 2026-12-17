@@ -1692,6 +1692,10 @@ document.addEventListener("DOMContentLoaded", async () => {
     }
   });
   window.addEventListener("resize", () => state.twin?.draw());
+  // Redraw after the twin step becomes visible / layout settles.
+  document.querySelectorAll('a[href="#twin-card"]').forEach((a) =>
+    a.addEventListener("click", () =>
+      requestAnimationFrame(() => state.twin?.draw())));
 });
 
 /* ---------------- sources: file / webcam / stream ---------------- */

@@ -26,21 +26,83 @@
       this.yaw = 0.55; this.pitch = 0.38; this.dist = 14;
       this.target = { x: 0, y: 1, z: 0 };
       this.pickables = [];
+      this.viewW = 0; this.viewH = 0;
+      this.userAdjusted = false;
+      this._rackCount = -1;
       this.bindPointer();
+      this.observe();
     }
     setData(racks) {
       this.racks = racks; // [{room,row,rack,height,devices:[{...}]}]
-      if (racks.length) {
-        const maxX = Math.max(...racks.map((r) => r.x));
-        const maxZ = Math.max(...racks.map((r) => r.z));
-        this.target = { x: maxX / 2, y: 1.0, z: maxZ / 2 };
-        this.dist = Math.max(4.4, Math.max(maxX, maxZ) * 0.95 + 3);
-      }
+      if (racks.length !== this._rackCount) this.userAdjusted = false;
+      this._rackCount = racks.length;
+      this.measure();
+      if (!this.userAdjusted) this.frameCamera();
       this.draw();
+    }
+    /* Canvas CSS size. Falls back to the container, then a phone-sized
+       default, so a hidden/not-yet-laid-out step still frames sanely. */
+    measure() {
+      const rect = this.canvas.getBoundingClientRect
+        ? this.canvas.getBoundingClientRect() : { width: 0, height: 0 };
+      const parent = this.canvas.parentElement;
+      const w = rect.width || parent?.clientWidth ||
+        this.canvas.clientWidth || 360;
+      const h = rect.height || parent?.clientHeight ||
+        this.canvas.clientHeight || 420;
+      this.viewW = Math.max(280, Math.round(w));
+      this.viewH = Math.max(280, Math.round(h));
+      return { w: this.viewW, h: this.viewH };
+    }
+    /* Fit the whole scene (1..20+ racks) inside the current viewport. */
+    frameCamera() {
+      if (!this.racks.length) return;
+      if (!this.viewW) this.measure();
+      const maxX = Math.max(...this.racks.map((r) => r.x)) + RACK_W;
+      const maxZ = Math.max(...this.racks.map((r) => r.z)) + RACK_D;
+      const maxY = Math.max(...this.racks.map(
+        (r) => r.height * U_H + 0.4));
+      this.target = { x: maxX / 2, y: maxY / 2, z: maxZ / 2 };
+      const radius = 0.5 * Math.hypot(maxX, maxY, maxZ);
+      // project(): scale = 1.15*H/depth; keep radius within 46% of
+      // both viewport dimensions.
+      const fitH = radius * 1.15 / 0.46;
+      const fitW = fitH * this.viewH / this.viewW;
+      this.dist = Math.max(3, Math.min(90,
+        Math.max(fitH, fitW) * 1.04));
+    }
+    observe() {
+      const redraw = () => {
+        if (typeof requestAnimationFrame === "function")
+          requestAnimationFrame(() => this.draw());
+        else this.draw();
+      };
+      this._redraw = redraw;
+      if (typeof ResizeObserver === "function" &&
+          this.canvas.parentElement) {
+        new ResizeObserver(redraw).observe(this.canvas.parentElement);
+      }
+      if (typeof IntersectionObserver === "function") {
+        new IntersectionObserver((entries) => {
+          if (entries.some((e) => e.isIntersecting)) redraw();
+        }).observe(this.canvas);
+      }
+      if (typeof document !== "undefined" &&
+          document.addEventListener) {
+        document.addEventListener("visibilitychange", () => {
+          if (!document.hidden) redraw();
+        });
+      }
+      if (typeof window !== "undefined" && window.addEventListener)
+        window.addEventListener("resize", redraw);
     }
     setFace(face) { this.face = face; this.draw(); }
     project(p) {
-      const { width: w, height: h } = this.canvas;
+      // CSS pixels, matching the DPR transform in draw(). Using
+      // canvas.width/height here (device pixels) pushed the scene
+      // off-canvas on phones with devicePixelRatio 2-3.
+      if (!this.viewW) this.measure();
+      const w = this.viewW, h = this.viewH;
       let x = p.x - this.target.x, y = p.y - this.target.y,
         z = p.z - this.target.z;
       const cy = Math.cos(this.yaw), sy = Math.sin(this.yaw);
@@ -74,14 +136,15 @@
     draw() {
       const { canvas, ctx } = this;
       const dpr = window.devicePixelRatio || 1;
-      const rect = canvas.getBoundingClientRect();
-      const W = Math.max(320, Math.round(rect.width));
-      const H = Math.max(280, Math.round(rect.height || 460));
-      if (canvas.width !== W * dpr) {
-        canvas.width = W * dpr; canvas.height = H * dpr;
+      const prevW = this.viewW, prevH = this.viewH;
+      const { w: W, h: H } = this.measure();
+      const bw = Math.round(W * dpr), bh = Math.round(H * dpr);
+      if (canvas.width !== bw || canvas.height !== bh) {
+        canvas.width = bw; canvas.height = bh;
       }
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      this.viewW = W; this.viewH = H;
+      if (!this.userAdjusted && this.racks.length &&
+          (W !== prevW || H !== prevH)) this.frameCamera();
       const grad = ctx.createLinearGradient(0, 0, 0, H);
       grad.addColorStop(0, "#f4f1fb"); grad.addColorStop(1, "#e7eaf3");
       ctx.fillStyle = grad; ctx.fillRect(0, 0, W, H);
@@ -193,6 +256,13 @@
       ctx.fillStyle = "#eef1f7"; ctx.fillRect(14, ly - 9, 12, 12);
       ctx.strokeRect(14, ly - 9, 12, 12);
       ctx.fillStyle = "#23283b"; ctx.fillText("Free U", 32, ly + 1);
+      // Self-check (console only): faces projected inside viewport.
+      const inView = this.pickables.filter((f) => f.pts.some(
+        (p) => p.sx >= 0 && p.sx <= W && p.sy >= 0 && p.sy <= H)).length;
+      this.lastCheck = { faces: this.pickables.length, inView, W, H, dpr };
+      if (typeof console !== "undefined" && console.debug)
+        console.debug("[twin] faces", this.pickables.length,
+          "in viewport", inView, "size", W + "x" + H, "dpr", dpr);
     }
     bindPointer() {
       const canvas = this.canvas;
@@ -206,7 +276,9 @@
       canvas.addEventListener("pointermove", (e) => {
         if (!drag) return;
         const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
-        if (Math.abs(dx) + Math.abs(dy) > 3) moved = true;
+        if (Math.abs(dx) + Math.abs(dy) > 3) {
+          moved = true; this.userAdjusted = true;
+        }
         if (drag.pan) {
           const s = this.dist / 600;
           this.target.x -= dx * s * Math.cos(this.yaw);
@@ -228,6 +300,7 @@
       canvas.addEventListener("contextmenu", (e) => e.preventDefault());
       canvas.addEventListener("wheel", (e) => {
         e.preventDefault();
+        this.userAdjusted = true;
         this.dist = Math.max(3, Math.min(80,
           this.dist * (e.deltaY > 0 ? 1.1 : 0.9)));
         this.draw();
