@@ -40,36 +40,71 @@
       if (!this.userAdjusted) this.frameCamera();
       this.draw();
     }
-    /* Canvas CSS size. Falls back to the container, then a phone-sized
-       default, so a hidden/not-yet-laid-out step still frames sanely. */
+    /* Canvas CSS size, from the canvas itself only. The grid parent is
+       taller than the canvas on phones (details stack below it), so
+       falling back to parent.clientHeight framed the scene for a
+       ~760px viewport inside a 420px canvas: centre below the canvas,
+       only rack tops visible. Fallback is a phone-sized default, and
+       draw() reframes once a real size appears. */
     measure() {
       const rect = this.canvas.getBoundingClientRect
         ? this.canvas.getBoundingClientRect() : { width: 0, height: 0 };
-      const parent = this.canvas.parentElement;
-      const w = rect.width || parent?.clientWidth ||
-        this.canvas.clientWidth || 360;
-      const h = rect.height || parent?.clientHeight ||
-        this.canvas.clientHeight || 420;
-      this.viewW = Math.max(280, Math.round(w));
-      this.viewH = Math.max(280, Math.round(h));
+      const w = rect.width || this.canvas.clientWidth || 0;
+      const h = rect.height || this.canvas.clientHeight || 0;
+      this._sizeIsFallback = !(w && h);
+      this.viewW = Math.max(280, Math.round(w || 360));
+      this.viewH = Math.max(280, Math.round(h || 420));
       return { w: this.viewW, h: this.viewH };
     }
-    /* Fit the whole scene (1..20+ racks) inside the current viewport. */
+    /* Scene bounds including floor margin and rack labels. */
+    sceneBounds() {
+      const minX = Math.min(...this.racks.map((r) => r.x)) - 0.35;
+      const maxX = Math.max(...this.racks.map((r) => r.x)) + RACK_W + 0.35;
+      const minZ = Math.min(...this.racks.map((r) => r.z)) - 0.35;
+      const maxZ = Math.max(...this.racks.map((r) => r.z)) + RACK_D + 0.35;
+      const maxY = Math.max(...this.racks.map(
+        (r) => r.height * U_H + 0.45));
+      return { minX, maxX, minY: 0, maxY, minZ, maxZ };
+    }
+    /* Fit the whole scene inside the viewport by projecting the scene
+       bounding-box corners and solving for distance, instead of a
+       bounding-sphere estimate. Target is the bounds centre, so the
+       projected scene is centred vertically and horizontally. */
     frameCamera() {
       if (!this.racks.length) return;
       if (!this.viewW) this.measure();
-      const maxX = Math.max(...this.racks.map((r) => r.x)) + RACK_W;
-      const maxZ = Math.max(...this.racks.map((r) => r.z)) + RACK_D;
-      const maxY = Math.max(...this.racks.map(
-        (r) => r.height * U_H + 0.4));
-      this.target = { x: maxX / 2, y: maxY / 2, z: maxZ / 2 };
-      const radius = 0.5 * Math.hypot(maxX, maxY, maxZ);
-      // project(): scale = 1.15*H/depth; keep radius within 46% of
-      // both viewport dimensions.
-      const fitH = radius * 1.15 / 0.46;
-      const fitW = fitH * this.viewH / this.viewW;
-      this.dist = Math.max(3, Math.min(90,
-        Math.max(fitH, fitW) * 1.04));
+      const b = this.sceneBounds();
+      this.target = { x: (b.minX + b.maxX) / 2,
+        y: (b.minY + b.maxY) / 2, z: (b.minZ + b.maxZ) / 2 };
+      const corners = [];
+      for (const x of [b.minX, b.maxX])
+        for (const y of [b.minY, b.maxY])
+          for (const z of [b.minZ, b.maxZ]) corners.push({ x, y, z });
+      this.dist = Math.max(4, Math.hypot(b.maxX - b.minX,
+        b.maxY - b.minY, b.maxZ - b.minZ));
+      for (let i = 0; i < 8; i++) {
+        const pts = corners.map((p) => this.project(p)).filter(Boolean);
+        if (!pts.length) break;
+        const wPx = Math.max(...pts.map((p) => p.sx)) -
+          Math.min(...pts.map((p) => p.sx));
+        const hPx = Math.max(...pts.map((p) => p.sy)) -
+          Math.min(...pts.map((p) => p.sy));
+        // Perspective: projected size ~ 1/dist. Scale dist so the
+        // larger constraint fills 92% width / 88% height.
+        const ratio = Math.max(wPx / (this.viewW * 0.92),
+          hPx / (this.viewH * 0.88));
+        if (Math.abs(ratio - 1) < 0.01) break;
+        this.dist = Math.max(2.5, Math.min(120, this.dist * ratio));
+      }
+      this._framedW = this.viewW; this._framedH = this.viewH;
+      this._framedFallback = this._sizeIsFallback;
+    }
+    resetView() {
+      this.yaw = 0.55; this.pitch = 0.38;
+      this.userAdjusted = false;
+      this.measure();
+      this.frameCamera();
+      this.draw();
     }
     observe() {
       const redraw = () => {
@@ -96,7 +131,9 @@
       if (typeof window !== "undefined" && window.addEventListener)
         window.addEventListener("resize", redraw);
     }
-    setFace(face) { this.face = face; this.draw(); }
+    /* Front/Rear also resets the camera, so a clipped view always has
+       a one-tap recovery. */
+    setFace(face) { this.face = face; this.resetView(); }
     project(p) {
       // CSS pixels, matching the DPR transform in draw(). Using
       // canvas.width/height here (device pixels) pushed the scene
@@ -136,15 +173,20 @@
     draw() {
       const { canvas, ctx } = this;
       const dpr = window.devicePixelRatio || 1;
-      const prevW = this.viewW, prevH = this.viewH;
       const { w: W, h: H } = this.measure();
       const bw = Math.round(W * dpr), bh = Math.round(H * dpr);
       if (canvas.width !== bw || canvas.height !== bh) {
         canvas.width = bw; canvas.height = bh;
       }
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      if (!this.userAdjusted && this.racks.length &&
-          (W !== prevW || H !== prevH)) this.frameCamera();
+      // Reframe whenever the real size differs from the framed size,
+      // even after orbiting: framing computed for a wrong/fallback
+      // size must never lock in. Angles are preserved; only target
+      // and distance are refit.
+      if (this.racks.length &&
+          (W !== this._framedW || H !== this._framedH ||
+           (this._framedFallback && !this._sizeIsFallback)))
+        this.frameCamera();
       const grad = ctx.createLinearGradient(0, 0, 0, H);
       grad.addColorStop(0, "#f4f1fb"); grad.addColorStop(1, "#e7eaf3");
       ctx.fillStyle = grad; ctx.fillRect(0, 0, W, H);
@@ -259,7 +301,14 @@
       // Self-check (console only): faces projected inside viewport.
       const inView = this.pickables.filter((f) => f.pts.some(
         (p) => p.sx >= 0 && p.sx <= W && p.sy >= 0 && p.sy <= H)).length;
-      this.lastCheck = { faces: this.pickables.length, inView, W, H, dpr };
+      const allPts = this.pickables.flatMap((f) => f.pts);
+      const bbox = allPts.length ? {
+        minX: Math.min(...allPts.map((p) => p.sx)),
+        maxX: Math.max(...allPts.map((p) => p.sx)),
+        minY: Math.min(...allPts.map((p) => p.sy)),
+        maxY: Math.max(...allPts.map((p) => p.sy)) } : null;
+      this.lastCheck = { faces: this.pickables.length, inView, W, H, dpr,
+        bbox };
       if (typeof console !== "undefined" && console.debug)
         console.debug("[twin] faces", this.pickables.length,
           "in viewport", inView, "size", W + "x" + H, "dpr", dpr);
