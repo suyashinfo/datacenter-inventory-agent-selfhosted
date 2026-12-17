@@ -540,27 +540,149 @@ function renderInventory() {
   $("summary").innerHTML = chips.join("");
 }
 
-const EXPORT_COLUMNS = ["site", "room", "row", "rack", "view", "class", "category",
-  "confidence", "u_position", "u_height", "serial_text", "bbox_x", "bbox_y",
-  "bbox_width", "bbox_height", "source_image", "review_status", "captured_at"];
+/* Export: equipment type is the headline column. CSV/Excel use clear
+   professional headers; JSON keeps full records incl. bounding boxes. */
+const EXPORT_FIELDS = [
+  ["site", "Site"], ["room", "Room"], ["row", "Row"], ["rack", "Rack"],
+  ["view", "View"], ["class", "Equipment Type"], ["category", "Category"],
+  ["confidence", "Confidence"], ["u_position", "U Position"],
+  ["u_height", "U Height"], ["serial_text", "Serial / Label Text"],
+  ["source_image", "Source Image"], ["review_status", "Review Status"],
+  ["captured_at", "Captured At"],
+];
+const EQUIPMENT_TYPES = ["Server", "Network switch", "Router", "Firewall",
+  "Patch panel", "Rack cabinet", "Empty rack space"];
 
-function download(filename, text, type) {
-  const url = URL.createObjectURL(new Blob([text], { type }));
+function inventorySummary() {
+  const counts = {};
+  let review = 0;
+  for (const r of state.inventory) {
+    counts[r.class] = (counts[r.class] || 0) + 1;
+    if (r.review_status === "needs_review") review++;
+  }
+  const types = [...EQUIPMENT_TYPES,
+    ...Object.keys(counts).filter((t) => !EQUIPMENT_TYPES.includes(t)).sort()];
+  return { counts, types, review, total: state.inventory.length };
+}
+
+function download(filename, content, type) {
+  const blob = content instanceof Blob ? content : new Blob([content], { type });
+  const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
   a.download = filename;
   a.click();
-  URL.revokeObjectURL(url);
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
 }
 function exportCsv() {
   const cell = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
-  const lines = [EXPORT_COLUMNS.join(",")].concat(
-    state.inventory.map((r) => EXPORT_COLUMNS.map((c) => cell(r[c])).join(",")));
+  const lines = [EXPORT_FIELDS.map(([, h]) => cell(h)).join(",")].concat(
+    state.inventory.map((r) =>
+      EXPORT_FIELDS.map(([k]) => cell(r[k])).join(",")));
   download("inventory.csv", lines.join("\n"), "text/csv");
 }
 function exportJson() {
-  download("inventory.json", JSON.stringify(state.inventory, null, 2),
-    "application/json");
+  const s = inventorySummary();
+  download("inventory.json", JSON.stringify({
+    generated_at: new Date().toISOString(),
+    summary: { total_items: s.total, needs_review: s.review,
+      by_equipment_type: Object.fromEntries(
+        s.types.map((t) => [t, s.counts[t] || 0])) },
+    items: state.inventory,
+  }, null, 2), "application/json");
+}
+
+/* Minimal XLSX writer (stored ZIP, inline strings, no external library). */
+const CRC_TABLE = (() => {
+  const t = new Int32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    t[n] = c;
+  }
+  return t;
+})();
+function crc32(bytes) {
+  let c = -1;
+  for (let i = 0; i < bytes.length; i++)
+    c = (c >>> 8) ^ CRC_TABLE[(c ^ bytes[i]) & 0xff];
+  return (c ^ -1) >>> 0;
+}
+function zipStore(files) {
+  const enc = new TextEncoder();
+  const chunks = [], central = [];
+  let offset = 0;
+  for (const [name, text] of files) {
+    const nameB = enc.encode(name), data = enc.encode(text);
+    const crc = crc32(data);
+    const head = new DataView(new ArrayBuffer(30));
+    head.setUint32(0, 0x04034b50, true); head.setUint16(4, 20, true);
+    head.setUint32(14, crc, true);
+    head.setUint32(18, data.length, true); head.setUint32(22, data.length, true);
+    head.setUint16(26, nameB.length, true);
+    chunks.push(new Uint8Array(head.buffer), nameB, data);
+    const cen = new DataView(new ArrayBuffer(46));
+    cen.setUint32(0, 0x02014b50, true); cen.setUint16(4, 20, true);
+    cen.setUint16(6, 20, true); cen.setUint32(16, crc, true);
+    cen.setUint32(20, data.length, true); cen.setUint32(24, data.length, true);
+    cen.setUint16(28, nameB.length, true); cen.setUint32(42, offset, true);
+    central.push(new Uint8Array(cen.buffer), nameB);
+    offset += 30 + nameB.length + data.length;
+  }
+  const cenSize = central.reduce((n, c) => n + c.length, 0);
+  const end = new DataView(new ArrayBuffer(22));
+  end.setUint32(0, 0x06054b50, true);
+  end.setUint16(8, files.length, true); end.setUint16(10, files.length, true);
+  end.setUint32(12, cenSize, true); end.setUint32(16, offset, true);
+  return new Blob([...chunks, ...central, new Uint8Array(end.buffer)],
+    { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
+}
+const xmlEsc = (v) => String(v ?? "").replace(/&/g, "&amp;")
+  .replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+function sheetXml(rows, widths) {
+  const colName = (i) => {
+    let s = ""; i++;
+    while (i > 0) { const m = (i - 1) % 26; s = String.fromCharCode(65 + m) + s; i = (i - m - 1) / 26; }
+    return s;
+  };
+  const cols = widths.map((w, i) =>
+    `<col min="${i + 1}" max="${i + 1}" width="${w}" customWidth="1"/>`).join("");
+  const body = rows.map((row, r) => `<row r="${r + 1}">` + row.map((v, c) => {
+    const ref = colName(c) + (r + 1);
+    const style = r === 0 ? ' s="1"' : "";
+    return typeof v === "number" && Number.isFinite(v)
+      ? `<c r="${ref}"${style}><v>${v}</v></c>`
+      : `<c r="${ref}"${style} t="inlineStr"><is><t xml:space="preserve">${xmlEsc(v)}</t></is></c>`;
+  }).join("") + "</row>").join("");
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><cols>${cols}</cols><sheetData>${body}</sheetData><autoFilter ref="A1:${colName(rows[0].length - 1)}${rows.length}"/></worksheet>`;
+}
+function exportExcel() {
+  const s = inventorySummary();
+  const summaryRows = [["Equipment Type", "Count"],
+    ...s.types.map((t) => [t, s.counts[t] || 0]),
+    ["Total items", s.total], ["Needs review", s.review]];
+  const detailRows = [EXPORT_FIELDS.map(([, h]) => h),
+    ...state.inventory.map((r) => EXPORT_FIELDS.map(([k]) => {
+      const v = r[k];
+      return typeof v === "number" ? Math.round(v * 1000) / 1000 : (v ?? "");
+    }))];
+  const files = [
+    ["[Content_Types].xml", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/worksheets/sheet2.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>`],
+    ["_rels/.rels", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>`],
+    ["xl/workbook.xml", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Summary" sheetId="1" r:id="rId1"/><sheet name="Inventory" sheetId="2" r:id="rId2"/></sheets></workbook>`],
+    ["xl/_rels/workbook.xml.rels", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/><Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>`],
+    ["xl/styles.xml", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/></cellXfs></styleSheet>`],
+    ["xl/worksheets/sheet1.xml", sheetXml(summaryRows, [28, 12])],
+    ["xl/worksheets/sheet2.xml", sheetXml(detailRows,
+      [16, 16, 10, 12, 10, 20, 12, 12, 12, 10, 22, 26, 14, 22])],
+  ];
+  download("inventory.xlsx", zipStore(files));
 }
 
 /* ---------------- sample data (clearly labelled) ---------------- */
@@ -654,6 +776,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   $("run-all").addEventListener("click", runAll);
   $("load-sample").addEventListener("click", loadSample);
   $("filter-review").addEventListener("change", renderInventory);
+  $("export-excel").addEventListener("click", exportExcel);
   $("export-csv").addEventListener("click", exportCsv);
   $("export-json").addEventListener("click", exportJson);
   $("clear-inventory").addEventListener("click", () => {
