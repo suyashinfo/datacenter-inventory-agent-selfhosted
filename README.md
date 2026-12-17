@@ -20,7 +20,44 @@ This repo provides two front ends over the same class taxonomy:
    for GitHub Pages or private intranet hosting. Tag captures by site /
    room / row / rack / view, upload photos or a walkthrough video (frames
    extracted in the browser), run detection, review annotated results, and
-   export the accumulated inventory as CSV or JSON. Works on phone and
+   export the accumulated inventory as Excel, CSV, or JSON. The Excel
+   **Devices** sheet and the CSV use the 20-field device layout (Room,
+   Rack, Record, Face, Device ID, Parent device, Bay, Start U, Height U,
+   Device type, Vendor, Model, Serial, Asset tag, Hostname, Other labels,
+   Source, AI confidence, Status, Review date); Excel also carries a
+   Summary sheet with counts per device type and a **Space and capacity**
+   sheet with per-room aggregates (Room, Rack, Record, Total U, U used,
+   Occupancy, Empty racks, Racks under 25%, Racks over 80%, Largest free
+   block (U), Room area, modelled (m², indicative), Rack footprint
+   (m², 0.6 m² per rack)). Rack count is the distinct rack tags in the
+   room, falling back to one rack per source capture when rack tags are
+   missing. Total U sums tagged rack heights (default 42U); U used sums
+   Height U of rack-mounted devices excluding Rack cabinet and Empty
+   rack space, capped per rack at rack height; Occupancy is U used /
+   Total U as a percent. Empty racks count in Racks under 25%. Largest
+   free block is an estimate from device U positions/heights and Empty
+   rack space detections. Rack footprint is racks × 0.6 m². Room area
+   uses the optional Room area (m²) tag when entered; otherwise it is
+   modelled as footprint / 0.30 and is indicative only, not measured.
+   Excel also carries **Cabling** (one row per Room + Rack + Face: Room,
+   Rack, Record, Face, Cable observations, Cable-management rating,
+   Cables seen (colour ~count), Active devices, With legible label,
+   Labelled %, Label observations) and **Anomalies** (Room, Rack,
+   Record, U range, Anomaly, Severity, Observation (AI, on the photo),
+   Photo face, Photo ID, Recommendation, AI kind) sheets. Cabling
+   active-device, legible-label, and labelled-percent figures are
+   computed from detections and OCR label text; Label observations is 1
+   when a capture had OCR text but no active device matched it, else 0.
+   The detector has no cable class, and pixel colour share does not map
+   to cable counts (validated on test images: saturated blue was 7.3%
+   of pixels from about four cables, and grey/white is equipment and
+   walls), so Cables seen is left blank for manual entry, Cable
+   observations defaults to 0, and the cable-management rating is
+   "not assessed". Anomalies are evidence-based findings only
+   (low-confidence detections, unlabelled active devices, large empty
+   rack space, rack occupancy over 80% or under 25%, missing location
+   tags). Loose-cabling anomaly detection needs a dedicated model and
+   labelled site photos and is not claimed. Works on phone and
    desktop. All runtime assets (ONNX Runtime, Tesseract.js OCR, fonts) are
    bundled in `assets/vendor/` — zero external network calls in
    self-hosted mode, enforced by a strict Content-Security-Policy.
@@ -80,7 +117,7 @@ Open `index.html` from any static host (or GitHub Pages, see below).
    inventory table with class, category, U-position estimate, and
    confidence. Overlapping detections are de-duplicated; items below the
    review threshold are flagged **needs review** for human confirmation.
-4. **Export** — CSV or JSON at any time. Inventory persists in the browser
+4. **Export** — Excel (Summary + Devices sheets), CSV, or JSON at any time. Inventory persists in the browser
    between visits until you clear it.
 
 A **Load sample data** button fills the table with clearly labelled demo
