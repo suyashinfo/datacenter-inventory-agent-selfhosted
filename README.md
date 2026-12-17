@@ -93,28 +93,36 @@ clear them before real use.
   exported to ONNX (`assets/model/dcia-yolo11n.onnx`, 512x512 input),
   run in-browser by ONNX Runtime Web (WASM). Chosen over RF-DETR/YOLO11s
   because it trains and runs acceptably on CPU-only hardware.
-- **Classes (7 trained):** Server, Network switch, Router, Firewall,
-  Patch panel, Rack cabinet, Empty rack space. The remaining taxonomy
-  classes (PDU, UPS, HVAC, optical shelf, storage, rectifier, battery,
-  blanking panel, cable manager/tray, KVM, power panel) need labelled
-  site photos and a retrain; they are not detected by the shipped model.
-- **Training data:** 271 human-labelled public images (233 train /
-  38 validation) from `acig/rack-scanner` and
-  `sample-qfbjl/rack-analyzer-box` (CC BY 4.0), classes remapped to our
-  taxonomy. No client imagery. No automatic labelling was used.
+- **Classes (10 trained):** Server, Network switch, Router, Firewall,
+  Patch panel, Rack cabinet, Empty rack space, HVAC unit, PDU,
+  Battery string. Rectifier is not included: candidate public label
+  boxes (PCU DC / PSU in cables-nl42k) were inspected and rejected as
+  misplaced. Remaining taxonomy classes (UPS, optical shelf, storage,
+  rectifier, blanking panel, cable manager/tray, KVM, power panel) need
+  labelled site photos; they are not detected by the shipped model.
+- **Training data:** 644 human-labelled public images (510 train /
+  134 validation), all CC BY 4.0, no client imagery, no automatic
+  labelling: `acig/rack-scanner` + `sample-qfbjl/rack-analyzer-box`
+  (original 7 classes, same split as before);
+  `yess-workspace-jjb25/smart-estate-hvac` v1 (air_conditioner class
+  only; dust/mould/vent boxes excluded);
+  `LibreYOLO/cables-nl42k` Roboflow-100 (PDU and Batterie classes,
+  PDU boxes area-filtered). HVAC examples are mostly wall/split AC
+  units, not CRAH/CRAC plant.
 - **Metrics (measured on the exact shipped weights, Dec 2026):**
-  validation (38 images) **mAP@50 0.874**, mAP@50-95 0.681, precision
-  0.822, recall 0.858. Per-class AP@50: Network switch 1.000, Firewall
-  0.957, Server 0.947, Router 0.916, Patch panel 0.852, Empty rack space
-  0.807, Rack cabinet 0.638. Held-out test (35 images, Rack cabinet +
-  Empty rack space only): mAP@50 0.635. Full detail in
-  `assets/model/model.json`. Reference point: the earlier Roboflow-hosted
-  RF-DETR Small model scored validation mAP@50 0.866 on the same split;
-  the self-hosted YOLO11n matches it at a fraction of the size (11 MB
-  ONNX) with zero inference cost.
-- **Reproduce:** `selfhosted/prepare_dataset.py` builds the dataset from
-  `training-data/manifest.json`; `selfhosted/train.py` trains (CPU,
-  ~1 hour); `selfhosted/export_onnx.py` exports ONNX + `model.json`;
+  validation (134 images, 10 classes) **mAP@50 0.719**, mAP@50-95
+  0.563, precision 0.716, recall 0.758. Per-class AP@50: Firewall
+  0.929, Server 0.928, HVAC unit 0.918, Router 0.908, Network switch
+  0.881, Patch panel 0.800, Empty rack space 0.719, Rack cabinet
+  0.618, PDU 0.319, Battery string 0.168. On the original 38-image
+  validation split the original 7 classes score mAP@50 0.830 (previous
+  7-class model: 0.874; recall improved 0.858 to 0.901). Held-out test
+  (35 images, Rack cabinet + Empty rack space only): mAP@50 0.648.
+  PDU and Battery string are weak and need site imagery. Full detail in
+  `assets/model/model.json`.
+- **Reproduce:** `selfhosted/prepare_dataset_v2.py` builds the dataset;
+  `selfhosted/train_v2.py` trains (CPU, 60 epochs, ~3 hours);
+  `selfhosted/export_onnx_v2.py` exports ONNX + `model.json`;
   `selfhosted/verify_onnx.py` checks the ONNX file with onnxruntime.
 - **Licences:** Ultralytics YOLO is **AGPL-3.0**; the trained weights and
   this tool's use of them must comply with AGPL-3.0 (or an Ultralytics
@@ -188,7 +196,7 @@ not a substitute for a surveyed rack elevation.
 
 ## Training roadmap
 
-The shipped model covers 7 classes from public data. To reach
+The shipped model covers 10 classes from public data. To reach
 commercial-grade accuracy on real sites:
 
 1. **Collect site imagery** — front/back of representative racks (transport,
