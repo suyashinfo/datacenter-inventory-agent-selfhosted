@@ -1,6 +1,6 @@
 {
   "name": "dcia-yolo11n",
-  "architecture": "YOLO11n (Ultralytics), fine-tuned from COCO weights",
+  "architecture": "YOLO11n (Ultralytics), warm-started from v2 weights",
   "imgsz": 512,
   "classes": [
     "Server",
@@ -12,59 +12,60 @@
     "Empty rack space",
     "HVAC unit",
     "PDU",
-    "Battery string"
+    "Battery string",
+    "UPS"
   ],
-  "confidenceThreshold": 0.3,
+  "confidenceThreshold": 0.25,
   "training": {
-    "images": 644,
-    "train": 510,
+    "images": 1014,
+    "train": 845,
     "val": 134,
-    "sources": "acig/rack-scanner + sample-qfbjl/rack-analyzer-box; yess-workspace-jjb25/smart-estate-hvac (air_conditioner class only); LibreYOLO/cables-nl42k Roboflow-100 (PDU, Batterie classes). All CC BY 4.0, human-labelled. Rectifier not included: PCU DC/PSU label boxes inspected and rejected.",
-    "epochs": 60,
+    "sources": "acig/rack-scanner + sample-qfbjl/rack-analyzer-box; yess-workspace-jjb25/smart-estate-hvac (air_conditioner class only); LibreYOLO/cables-nl42k Roboflow-100 (PDU, Batterie, cleaned, full pool); user-supplied battery/UPS/rack photos manually annotated (tier-level Battery string, UPS), held-out photos excluded from training. Public sources CC BY 4.0.",
+    "epochs": 45,
     "input": "512x512"
   },
   "metrics": {
     "val": {
-      "map50": 0.7188,
-      "map50_95": 0.5627,
-      "precision": 0.7155,
-      "recall": 0.7577,
+      "map50": 0.7292,
+      "map50_95": 0.5455,
+      "precision": 0.6848,
+      "recall": 0.7968,
       "per_class_ap50": {
-        "Server": 0.9282,
-        "Network switch": 0.8812,
-        "Router": 0.908,
-        "Firewall": 0.9293,
-        "Patch panel": 0.8,
-        "Rack cabinet": 0.6179,
-        "Empty rack space": 0.7192,
-        "HVAC unit": 0.9175,
-        "PDU": 0.3188,
-        "Battery string": 0.168
+        "Server": 0.9814,
+        "Network switch": 0.8571,
+        "Router": 0.9339,
+        "Firewall": 0.9545,
+        "Patch panel": 0.901,
+        "Rack cabinet": 0.6132,
+        "Empty rack space": 0.7592,
+        "HVAC unit": 0.9147,
+        "PDU": 0.2147,
+        "Battery string": 0.1619
       }
     },
     "val_original_38": {
-      "map50": 0.8299,
-      "map50_95": 0.6804,
-      "precision": 0.7927,
-      "recall": 0.901,
+      "map50": 0.8578,
+      "map50_95": 0.666,
+      "precision": 0.8363,
+      "recall": 0.8504,
       "per_class_ap50": {
-        "Server": 0.9282,
-        "Network switch": 0.8812,
-        "Router": 0.908,
-        "Firewall": 0.9293,
-        "Patch panel": 0.8,
-        "Rack cabinet": 0.6221,
-        "Empty rack space": 0.7403
+        "Server": 0.9814,
+        "Network switch": 0.8571,
+        "Router": 0.9339,
+        "Firewall": 0.9545,
+        "Patch panel": 0.901,
+        "Rack cabinet": 0.6139,
+        "Empty rack space": 0.7626
       }
     },
     "test": {
-      "map50": 0.6484,
-      "map50_95": 0.4735,
-      "precision": 0.6661,
-      "recall": 0.615,
+      "map50": 0.62,
+      "map50_95": 0.4427,
+      "precision": 0.7662,
+      "recall": 0.5013,
       "per_class_ap50": {
-        "Rack cabinet": 0.5112,
-        "Empty rack space": 0.7855
+        "Rack cabinet": 0.5427,
+        "Empty rack space": 0.6974
       }
     }
   }
