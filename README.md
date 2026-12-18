@@ -117,8 +117,17 @@ Open `index.html` from any static host (or GitHub Pages, see below).
    inventory table with class, category, U-position estimate, and
    confidence. Overlapping detections are de-duplicated; items below the
    review threshold are flagged **needs review** for human confirmation.
-4. **Export** — Excel (Summary + Devices sheets), CSV, or JSON at any time. Inventory persists in the browser
-   between visits until you clear it.
+   When a batch finishes, **Clear captures & load next batch** removes the
+   photo cards (inventory and review are kept); individual photos can be
+   removed, and **Reset session** clears captures, inventory, review and
+   reference files after confirmation.
+4. **Review & approval, twin, baseline** — approve, edit or reject every
+   suggestion; check the 3D twin; import baseline/manual-check files.
+5. **Report & export** — final Excel (seven sheets in one file), CSV or
+   JSON from approved items, after review. While items are pending,
+   export is held with a pending count; ticking **Draft report** exports
+   immediately with pending items included and the file marked draft.
+   Inventory persists in the browser between visits until cleared.
 
 A **Load sample data** button fills the table with clearly labelled demo
 rows so you can see the layout. Sample rows are not real detections —
@@ -130,9 +139,9 @@ clear them before real use.
   exported to ONNX (`assets/model/dcia-yolo11n.onnx`, 512x512 input),
   run in-browser by ONNX Runtime Web (WASM). Chosen over RF-DETR/YOLO11s
   because it trains and runs acceptably on CPU-only hardware.
-- **Classes (10 trained):** Server, Network switch, Router, Firewall,
+- **Classes (11 trained):** Server, Network switch, Router, Firewall,
   Patch panel, Rack cabinet, Empty rack space, HVAC unit, PDU,
-  Battery string. Rectifier is not included: candidate public label
+  Battery string, UPS. Rectifier is not included: candidate public label
   boxes (PCU DC / PSU in cables-nl42k) were inspected and rejected as
   misplaced. Remaining taxonomy classes (UPS, optical shelf, storage,
   rectifier, blanking panel, cable manager/tray, KVM, power panel) need

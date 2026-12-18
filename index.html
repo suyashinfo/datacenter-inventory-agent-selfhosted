@@ -30,7 +30,7 @@
 </script>
 <title>Data Centre Inventory Agent</title>
 <meta name="description" content="Build an inventory database of active and passive data centre elements from rack, HVAC, and power photos and videos.">
-<link rel="stylesheet" href="assets/style.css?v=20261217c">
+<link rel="stylesheet" href="assets/style.css?v=20261217d">
 </head>
 <body>
 <div class="shell">
@@ -56,6 +56,10 @@
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none"><rect x="3" y="3" width="18" height="18" rx="2" stroke="currentColor" stroke-width="2"/><circle cx="8.5" cy="8.5" r="1.5" fill="currentColor"/><path d="m21 15-5-5L5 21" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
         Captures
       </a>
+      <a class="nav-item" href="#inventory-card">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none"><ellipse cx="12" cy="5" rx="8" ry="3" stroke="currentColor" stroke-width="2"/><path d="M4 5v14c0 1.66 3.58 3 8 3s8-1.34 8-3V5" stroke="currentColor" stroke-width="2"/><path d="M4 12c0 1.66 3.58 3 8 3s8-1.34 8-3" stroke="currentColor" stroke-width="2"/></svg>
+        Inventory
+      </a>
       <a class="nav-item" href="#review-card">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none"><path d="m5 13 4 4L19 7" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
         Review
@@ -68,13 +72,13 @@
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none"><path d="M4 20V10M10 20V4M16 20v-8M22 20H2" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
         Baseline &amp; KPIs
       </a>
+      <a class="nav-item" href="#report-card">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none"><path d="M12 4v11m0 0 4-4m-4 4-4-4" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M4 17v2a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-2" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+        Report
+      </a>
       <a class="nav-item" href="#platform-card">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="3" stroke="currentColor" stroke-width="2"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.2 2.2M16.9 16.9l2.2 2.2M19.1 4.9l-2.2 2.2M7.1 16.9l-2.2 2.2" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
         Platform
-      </a>
-      <a class="nav-item" href="#inventory-card">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none"><ellipse cx="12" cy="5" rx="8" ry="3" stroke="currentColor" stroke-width="2"/><path d="M4 5v14c0 1.66 3.58 3 8 3s8-1.34 8-3V5" stroke="currentColor" stroke-width="2"/><path d="M4 12c0 1.66 3.58 3 8 3s8-1.34 8-3" stroke="currentColor" stroke-width="2"/></svg>
-        Inventory
       </a>
       <div class="nav-label">Detection taxonomy</div>
       <div class="nav-tags">
@@ -288,7 +292,24 @@
           </label>
           <span id="barcode-status" class="status" role="status"></span>
         </div>
+        <div class="row capture-toolbar">
+          <span id="capture-count" class="status" role="status">No captures queued.</span>
+          <span class="spacer"></span>
+          <button id="clear-captures" class="btn btn-ghost" type="button" disabled>Clear captures</button>
+          <button id="new-batch" class="btn" type="button" disabled>New batch</button>
+          <button id="reset-session" class="btn btn-ghost btn-danger" type="button">Reset session</button>
+        </div>
         <div id="capture-list" class="capture-list"></div>
+        <div id="batch-complete" class="batch-complete hidden">
+          <div>
+            <strong>Batch complete.</strong>
+            <span id="batch-complete-text">Review the detections, then clear these captures to load the next batch. Inventory is kept.</span>
+          </div>
+          <div class="row">
+            <a class="btn btn-primary" href="#review-card">Go to review &amp; approval</a>
+            <button id="clear-and-next" class="btn" type="button">Clear captures &amp; load next batch</button>
+          </div>
+        </div>
         <div class="row">
           <button id="run-all" class="btn btn-primary" disabled>Run inventory on all captures</button>
           <button id="load-sample" class="btn btn-ghost">Load sample data</button>
@@ -318,12 +339,10 @@
               <option value="passive">Passive elements</option>
             </select>
           </label>
-          <label class="inline"><input type="checkbox" id="include-pending"> Draft report (include pending)</label>
           <span class="spacer"></span>
-          <button id="export-excel" class="btn">Export Excel</button>
-          <button id="export-csv" class="btn">Export CSV</button>
-          <button id="export-json" class="btn">Export JSON</button>
-          <button id="clear-inventory" class="btn btn-ghost">Clear inventory</button>
+          <span id="inventory-pending" class="status" role="status"></span>
+          <a class="btn" href="#review-card">Review &amp; approval</a>
+          <button id="clear-inventory" class="btn btn-ghost btn-danger">Clear inventory</button>
         </div>
         <div class="table-wrap">
           <table id="inventory-table">
@@ -338,13 +357,6 @@
           </table>
         </div>
         <p id="empty-state" class="hint">No inventory yet. Add captures and run inventory, or load sample data.</p>
-        <div class="row">
-          <button id="export-project" class="btn btn-ghost" type="button">Export project</button>
-          <label class="btn btn-ghost file-btn">Import project
-            <input type="file" id="import-project" accept=".json,application/json" hidden>
-          </label>
-          <span id="project-status" class="status" role="status"></span>
-        </div>
       </section>
 
       <!-- Review -->
@@ -386,7 +398,7 @@
             <span id="edit-status" class="status" role="status"></span>
           </div>
         </div>
-        <p class="hint">Use Approve, Edit and Reject on each row in the Inventory table above.</p>
+        <p class="hint">Use Approve, Edit and Reject on each row in the Inventory table (step 3). The report in step 7 uses approved items.</p>
       </section>
 
       <!-- 3D twin -->
@@ -441,10 +453,40 @@
         <div id="kpi-summary" class="summary"></div>
       </section>
 
+      <!-- Report -->
+      <section class="card" id="report-card">
+        <div class="card-head">
+          <span class="step">7</span>
+          <div>
+            <h2>Report &amp; export</h2>
+            <p class="hint">Final report from approved items: Summary, Devices, Space and capacity, Cabling, Anomalies, Discrepancies and KPIs in one Excel file.</p>
+          </div>
+        </div>
+        <div id="report-summary" class="summary"></div>
+        <p id="report-hint" class="report-hint" role="status">No approved items yet. Run inventory and complete review &amp; approval first.</p>
+        <div class="row">
+          <label class="inline"><input type="checkbox" id="include-pending"> Draft report (include pending, marked draft)</label>
+          <span class="spacer"></span>
+          <button id="export-excel" class="btn btn-primary" type="button" disabled>Export Excel</button>
+          <button id="export-csv" class="btn" type="button" disabled>Export CSV</button>
+          <button id="export-json" class="btn" type="button" disabled>Export JSON</button>
+        </div>
+        <div class="row">
+          <button id="export-project" class="btn btn-ghost" type="button">Export project</button>
+          <label class="btn btn-ghost file-btn">Import project
+            <input type="file" id="import-project" accept=".json,application/json" hidden>
+          </label>
+          <span id="project-status" class="status" role="status"></span>
+          <span class="spacer"></span>
+          <button id="reset-session-report" class="btn btn-ghost btn-danger" type="button">Reset session</button>
+        </div>
+        <span id="report-status" class="status" role="status"></span>
+      </section>
+
       <!-- Platform -->
       <section class="card" id="platform-card">
         <div class="card-head">
-          <span class="step">7</span>
+          <span class="step">8</span>
           <div>
             <h2>Platform configuration</h2>
             <p class="hint">Device catalogue, labelling conventions and local roles for the pilot. Central accounts and database are a later phase.</p>
@@ -479,6 +521,6 @@
 <script src="assets/selfhosted.js"></script>
 <script src="assets/audit.js?v=20261217c"></script>
 <script src="assets/twin3d.js?v=20261217c"></script>
-<script src="assets/app.js?v=20261217c"></script>
+<script src="assets/app.js?v=20261217d"></script>
 </body>
 </html>
