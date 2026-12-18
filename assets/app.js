@@ -26,8 +26,10 @@ const state = {
   config: null,
   editingIndex: null,
   twin: null,
+  twinCaptures: [], // capture tags restored from a project file (no images)
   running: false,       // a batch run is in progress
   batchComplete: false, // last batch finished; offer clear-and-next
+  savedSession: null,   // persisted inventory awaiting explicit resume
 };
 
 const $ = (id) => document.getElementById(id);
@@ -221,6 +223,10 @@ function addCapture(name, dataUrl, width, height, opts = {}) {
   };
   state.captures.push(capture);
   state.batchComplete = false;
+  // Starting a new batch supersedes an unresumed previous-session offer.
+  if (state.savedSession && !name.startsWith("SAMPLE-")) {
+    state.savedSession = null; renderResumeBanner();
+  }
   if (opts.render !== false) renderCaptures();
   updateCaptureControls();
   return capture;
@@ -445,11 +451,14 @@ function resetSession(opts = {}) {
   state.captures = [];
   state.inventory = [];
   state.baseline = [];
+  state.twinCaptures = [];
   state.manual = [];
   state.includePending = false;
   state.editingIndex = null;
   state.batchComplete = false;
+  state.savedSession = null;
   try { localStorage.removeItem(LS.inventory); } catch (_) {}
+  renderResumeBanner();
   const setChecked = (id, v) => { const el = $(id); if (el) el.checked = v; };
   setChecked("include-pending", false);
   setChecked("twin-draft", false);
@@ -713,17 +722,57 @@ function persistInventory() {
   try { localStorage.setItem(LS.inventory, JSON.stringify(state.inventory)); }
   catch (_) { /* storage full: inventory still lives in memory */ }
 }
-function restoreInventory() {
+/* The app always opens empty. A persisted inventory is never loaded
+   silently: it is offered for explicit resume, so sample data or a
+   previous audit never presents as preloaded equipment. */
+function checkSavedSession() {
+  state.savedSession = null;
   try {
     const saved = JSON.parse(localStorage.getItem(LS.inventory) || "[]");
-    if (Array.isArray(saved)) {
-      state.inventory = saved.map((r) => ({
+    if (Array.isArray(saved) && saved.length) {
+      state.savedSession = saved.map((r) => ({
         ...r,
         review_status: r.review_status === "confirmed"
           ? "approved" : (r.review_status || "pending"),
       }));
     }
-  } catch (_) { state.inventory = []; }
+  } catch (_) { state.savedSession = null; }
+  renderResumeBanner();
+  return state.savedSession;
+}
+function renderResumeBanner() {
+  const bar = $("resume-session");
+  if (!bar) return;
+  const saved = state.savedSession;
+  bar.classList.toggle("hidden", !saved?.length);
+  if (!saved?.length) return;
+  const isSample = saved.some((r) => String(r.site || "").startsWith("SAMPLE"));
+  const text = $("resume-session-text");
+  if (text) {
+    text.textContent =
+      `Previous session found on this device: ${plural(saved.length, "item")}` +
+      (isSample ? " (includes sample data)" : "") +
+      ". The app has opened empty. Resume it, or discard it and add captures to start a new audit.";
+  }
+}
+function resumePreviousSession() {
+  if (!state.savedSession?.length) return false;
+  state.inventory = state.savedSession;
+  state.savedSession = null;
+  renderResumeBanner();
+  renderInventory();
+  renderBaselineSummaries();
+  setStatus("run-status",
+    `Previous session resumed: ${plural(state.inventory.length, "item")} restored.`, "ok");
+  return true;
+}
+function discardPreviousSession() {
+  if (!state.savedSession) return false;
+  state.savedSession = null;
+  try { localStorage.removeItem(LS.inventory); } catch (_) {}
+  renderResumeBanner();
+  setStatus("run-status", "Previous session discarded. Add captures to start a new audit.", "ok");
+  return true;
 }
 
 /* Saved inventory = approved items. Draft reports may include pending
@@ -736,7 +785,8 @@ function reportItems(includePending = state.includePending) {
 }
 function auditRecords(includePending = state.includePending) {
   return reportItems(includePending).map((r, i) => ({
-    ...deviceRecord(r, i), row: r.row || "",
+    ...deviceRecord(r, i), row: r.row || "", site: r.site || "",
+    view: r.view || "", room_area: r.room_area ?? "",
     rack_height: r.rack_height || 42,
   }));
 }
@@ -1434,7 +1484,9 @@ function kpiData() {
   }
   if (!acc) recommendations.push(
     "Accuracy: import a manual-check file to measure per-field accuracy for this audit.");
+  const twin = twinSummaryData();
   return {
+    twin,
     coverage: { rooms: rooms.size, racks: racks.size,
       devices: items.length, draft: state.includePending },
     occupancy_percent: totalU ? round1(usedU / totalU * 100) : 0,
@@ -1455,6 +1507,19 @@ function kpiRows() {
     ["Occupancy %", k.occupancy_percent],
     ["Labelled % (active devices)", k.labelled_percent],
     ["Anomalies", k.anomalies],
+    [], ["3D Digital Twin summary", "Count"],
+    ["Twin rooms", k.twin.rooms],
+    ["Twin rows", k.twin.rows],
+    ["Twin assets", k.twin.assets],
+    ["Twin rack cabinets", k.twin.byKind.rack || 0],
+    ["Twin battery string racks", k.twin.byKind.battery || 0],
+    ["Twin UPS cabinets", k.twin.byKind.ups || 0],
+    ["Twin HVAC units", k.twin.byKind.hvac || 0],
+    ["Twin power cabinets", k.twin.byKind.power || 0],
+    ["Twin devices", k.twin.devices],
+    ["Twin mean rack occupancy %", k.twin.occupancy ?? ""],
+    ["Twin pending review", k.twin.pending],
+    ["Twin anomalies flagged", k.twin.anomalies],
     ["Baseline matched", k.discrepancies.matched],
     ["Baseline missing in audit", k.discrepancies.missing],
     ["Baseline extra in audit", k.discrepancies.extra],
@@ -1482,7 +1547,16 @@ function exportExcel() {
     ...(state.includePending
       ? [["Report status", "Draft (includes pending)"]] : []),
     ...s.types.map((t) => [t, s.counts[t] || 0]),
-    ["Total items", s.total], ["Needs review", s.review]];
+    ["Total items", s.total], ["Needs review", s.review],
+    [], ["3D Digital Twin", "Count"],
+    ["Rooms", twinSummaryData().rooms],
+    ["Rows", twinSummaryData().rows],
+    ["Assets", twinSummaryData().assets],
+    ["Rack cabinets", twinSummaryData().byKind.rack || 0],
+    ["Battery string racks", twinSummaryData().byKind.battery || 0],
+    ["UPS cabinets", twinSummaryData().byKind.ups || 0],
+    ["HVAC units", twinSummaryData().byKind.hvac || 0],
+    ["Mean rack occupancy %", twinSummaryData().occupancy ?? ""]];
   const sheets = [
     { name: "Summary", rows: summaryRows, widths: [28, 12] },
     { name: "Devices", rows: [DEVICE_HEADERS, ...deviceRows()],
@@ -1528,6 +1602,8 @@ function exportExcel() {
 
 /* ---------------- sample data (clearly labelled) ---------------- */
 function loadSample() {
+  // Explicit sample load replaces any unresumed saved session offer.
+  if (state.savedSession) { state.savedSession = null; renderResumeBanner(); }
   if (state.inventory.some((r) => String(r.site || "").startsWith("SAMPLE"))) {
     setStatus("run-status",
       "Sample data is already loaded. Clear inventory or reset session to load it again.", "error");
@@ -1549,15 +1625,30 @@ function loadSample() {
     ["Empty rack space", "passive", 0.8, 10, 12, "Sample Hall", "A-02", "", "", ""],
     ["Server", "active", 0.89, 39, 2, "Power Room", "B-01", "Dell", "R650", "DL65001"],
     ["Battery string", "active", 0.71, 6, 3, "Power Room", "B-01", "", "", ""],
-    ["HVAC unit", "passive", 0.9, null, 1, "Power Room", "B-01", "Vertiv", "Liebert", "HVAC001"],
+    ["HVAC unit", "passive", 0.9, null, 1, "Power Room", "HVAC-01", "Vertiv", "Liebert", "HVAC001"],
+    ["Server", "active", 0.9, 34, 2, "Sample Hall", "A-03", "Dell", "R750", "DL75003"],
+    ["Network switch", "active", 0.92, 41, 1, "Sample Hall", "A-03", "Cisco", "C9300", "FOC2403C"],
+    ["Storage array", "active", 0.86, 24, 4, "Sample Hall", "A-03", "Dell", "PowerStore", "PS50001"],
+    ["Server", "active", 0.88, 30, 2, "Sample Hall", "B-01", "HPE", "DL380", "HPE38002"],
+    ["Router", "active", 0.89, 38, 2, "Sample Hall", "B-01", "Cisco", "ASR1001", "ASR10012"],
+    ["Battery string", "active", 0.68, null, 3, "Power Room", "BAT-01", "EnerSys", "PowerSafe", "BAT001"],
+    ["Battery string", "active", 0.64, null, 3, "Power Room", "BAT-01", "EnerSys", "PowerSafe", "BAT002"],
+    ["Battery string", "active", 0.61, null, 3, "Power Room", "BAT-02", "FIAMM", "12FLB700P", "BAT003"],
+    ["UPS", "active", 0.9, null, 3, "Power Room", "UPS-01", "Eaton", "93PM", "UPS93001"],
+    ["UPS", "active", 0.87, 3, 3, "Sample Hall", "A-01", "Eaton", "5PX", "UPS5PX01"],
+    ["HVAC unit", "passive", 0.92, null, 1, "Sample Hall", "HVAC-02", "Vertiv", "Liebert", "HVAC002"],
+    ["Power distribution panel", "active", 0.84, null, 3, "Power Room", "PWR-01", "Schneider", "PDU panel", "PWR001"],
   ];
   for (const [name, category, confidence, u, h, room, rack, vendor, model, serial] of sample) {
     state.inventory.push({
-      site: "SAMPLE Site (sample data)", room, row: rack[0],
-      rack, view: name === "HVAC unit" ? "hvac" : "front",
+      site: "SAMPLE Site (sample data)", room,
+      row: /^(BAT|UPS|PWR)-/.test(rack) ? "Power"
+        : rack.startsWith("HVAC-") ? "Cooling" : rack[0],
+      rack, view: name === "HVAC unit" ? "hvac"
+        : ["Battery string", "UPS", "Power distribution panel"].includes(name) ? "power" : "front",
       class: name, category, confidence, u_position: u, u_height: h,
       vendor, model, asset_tag: serial ? "AT-" + serial : "", hostname: "",
-      room_area: "", rack_height: 42,
+      room_area: room === "Sample Hall" ? 120 : 60, rack_height: 42,
       serial, label_text: "", serial_text: serial,
       capture_id: "", capture_label_text: "",
       bbox_x: null, bbox_y: null, bbox_width: null,
@@ -1648,72 +1739,119 @@ function savePlatformConfig() {
   setStatus("cfg-status", "Configuration saved on this device.", "ok");
   refreshTwin();
 }
+function twinScene(includePending) {
+  const records = auditRecords(includePending);
+  const captures = [...state.captures, ...state.twinCaptures];
+  return { records,
+    scene: Twin3D.buildScene(records, captures, state.config?.catalogue) };
+}
+function twinSummaryData() {
+  if (!window.Twin3D) return { rooms: 0, rows: 0, assets: 0, byKind: {},
+    devices: 0, occupancy: null, pending: 0, anomalies: 0 };
+  return twinScene(state.includePending).scene.summary;
+}
 function refreshTwin() {
   const canvas = $("twin-canvas");
   if (!canvas || !window.Twin3D) return;
-  if (!state.twin) {
-    state.twin = new Twin3D.Twin(canvas, showTwinDetails);
-  }
+  if (!state.twin) state.twin = new Twin3D.Twin(canvas, showTwinDetails);
   const includePending = $("twin-draft")?.checked;
-  const records = auditRecords(includePending);
-  // Draft placeholder racks for captures with no approved items yet, so the
-  // room structure is visible before review. Counts stay approved-only.
-  const represented = new Set(records.map((r) =>
-    `${r.room || ""}|${r.row || ""}|${r.rack || ""}`));
-  const placeholders = [];
-  for (const cap of state.captures) {
-    const t = cap.tags || {};
-    if (!t.room && !t.rack) continue;
-    const key = `${t.room || ""}|${t.row || ""}|${t.rack || ""}`;
-    if (represented.has(key)) continue;
-    represented.add(key);
-    placeholders.push({ room: t.room || "Unassigned room", row: t.row || "A",
-      rack: t.rack || "Unassigned rack", rack_height: t.rack_height || 42,
-      device_type: "Rack cabinet", placeholder: true });
+  const { records, scene } = twinScene(includePending);
+  state.twin.setData(scene);
+  // Elevation row choices follow the scene.
+  const rowSel = $("twin-elevation-row");
+  if (rowSel) {
+    const current = rowSel.value;
+    const rows = scene.rooms.flatMap((room) =>
+      room.rowList.map((row) => `${room.name}|${row.name}`));
+    rowSel.innerHTML = '<option value="">All rows</option>' + rows.map((r) =>
+      `<option value="${esc(r)}">${esc(r.replace("|", " · Row "))}</option>`).join("");
+    rowSel.value = rows.includes(current) ? current : "";
+    state.twin.elevationRow = rowSel.value;
   }
-  const racks = Twin3D.layout([...records, ...placeholders],
-    state.config?.catalogue);
-  state.twin.setData(racks);
-  if (!racks.length) {
+  if (!scene.assets.length) {
     const details = $("twin-details");
     if (details) details.innerHTML =
-      "<h3>Details</h3><p class=\"hint\">Select a rack or device in the twin.</p>";
+      "<h3>Details</h3><p class=\"hint\">Select a room, aisle, asset or device in the twin.</p>";
   }
-  const rooms = new Set([...records, ...placeholders].map((r) => r.room || ""));
+  const m = scene.summary;
+  const matched = state.twin.matchCount();
+  const filtering = $("twin-search")?.value || $("twin-filter-type")?.value ||
+    $("twin-filter-status")?.value;
   setStatus("twin-summary",
-    `${plural(rooms.size, "room")}, ${plural(racks.length, "rack")}, ` +
-    `${plural(records.length, "device")}${includePending ? " (draft)" : ""}` +
-    `${placeholders.length
-      ? `, ${plural(placeholders.length, "rack")} awaiting review (draft)` : ""}.`);
+    `${plural(m.rooms, "room")}, ${plural(m.rows, "row")}, ` +
+    `${plural(m.assets, "asset")}, ${plural(m.devices, "device")}` +
+    `${m.occupancy != null ? `, mean rack occupancy ${m.occupancy}%` : ""}` +
+    `${includePending ? " (draft)" : ""}` +
+    `${filtering ? ` · ${matched} matching filter` : ""}. ` +
+    "Placement modelled from tags; dimensions indicative.");
+}
+function twinDl(rows) {
+  return "<dl>" + rows.map(([k, v]) =>
+    `<dt>${esc(k)}</dt><dd>${esc(v ?? "-")}</dd>`).join("") + "</dl>";
 }
 function showTwinDetails(pick) {
   const el = $("twin-details");
-  if (!pick) return;
-  if (pick.kind === "device") {
-    const d = pick.device;
-    el.innerHTML = `<h3>${esc(d.device_type)}</h3><dl>
-      <dt>Room</dt><dd>${esc(d.room || "-")}</dd>
-      <dt>Rack</dt><dd>${esc(d.rack || "-")}</dd>
-      <dt>Position</dt><dd>${d.start_u ? "U" + d.start_u : "-"} (${d.height_u || 1}U)</dd>
-      <dt>Vendor</dt><dd>${esc(d.vendor || "-")}</dd>
-      <dt>Model</dt><dd>${esc(d.model || "-")}</dd>
-      <dt>Serial</dt><dd>${esc(d.serial || "-")}</dd>
-      <dt>Asset tag</dt><dd>${esc(d.asset_tag || "-")}</dd>
-      <dt>Hostname</dt><dd>${esc(d.hostname || "-")}</dd>
-      <dt>Status</dt><dd>${esc(d.status || "-")}</dd></dl>`;
+  if (!pick || !el) return;
+  if (pick.kind === "room") {
+    const room = pick.room;
+    const racks = room.assets.filter((a) => a.kind === "rack");
+    el.innerHTML = `<h3>${esc(room.name)}</h3>` + twinDl([
+      ["Site", room.site || "-"],
+      ["Floor plate", `${room.w.toFixed(1)} × ${room.d.toFixed(1)} m (modelled)`],
+      ["Area", `${room.area} m² (${room.areaSource})`],
+      ["Rows", room.rowList.map((r) => r.name).join(", ")],
+      ["Assets", room.assets.length],
+      ["Rack cabinets", racks.length],
+      ["Battery / UPS / HVAC",
+        `${room.assets.filter((a) => a.kind === "battery").length} / ` +
+        `${room.assets.filter((a) => a.kind === "ups").length} / ` +
+        `${room.assets.filter((a) => a.kind === "hvac").length}`],
+      ["Devices", room.assets.reduce((n, a) => n + a.devices.length, 0)],
+      ["Pending review", room.assets.reduce((n, a) => n + a.pending, 0)],
+    ]);
+  } else if (pick.kind === "row") {
+    const { room, row } = pick;
+    el.innerHTML = `<h3>${esc(room.name)} · Row ${esc(row.name)}</h3>` + twinDl([
+      ["Aisle", row.aisleAfter || "-"],
+      ["Assets", row.assets.map((a) => a.label).join(", ")],
+      ["Devices", row.assets.reduce((n, a) => n + a.devices.length, 0)],
+      ["Pending review", row.assets.reduce((n, a) => n + a.pending, 0)],
+    ]);
+  } else if (pick.kind === "device" && pick.device) {
+    const d = pick.device, a = pick.asset;
+    el.innerHTML = `<h3>${esc(d.device_type)}</h3>` + twinDl([
+      ["Room", d.room || a?.room || "-"],
+      ["Row", a?.row || "-"],
+      ["Asset", a?.label || d.rack || "-"],
+      ["Position", d.start_u ? `U${d.start_u} (${d.height_u || 1}U)` : "-"],
+      ["Vendor", d.vendor || "-"], ["Model", d.model || "-"],
+      ["Serial", d.serial || "-"], ["Asset tag", d.asset_tag || "-"],
+      ["Hostname", d.hostname || "-"],
+      ["Confidence", d.ai_confidence === "" || d.ai_confidence == null
+        ? "-" : d.ai_confidence],
+      ["Status", d.status || a?.status || "-"],
+    ]);
   } else {
-    const rack = pick.rack;
-    const used = rack.devices
-      .filter((d) => !["Rack cabinet", "Empty rack space"]
-        .includes(d.device_type))
-      .reduce((n, d) => n + (Number(d.height_u) || 0), 0);
-    el.innerHTML = `<h3>Rack ${esc(rack.rack)}</h3><dl>
-      <dt>Room</dt><dd>${esc(rack.room)}</dd>
-      <dt>Row</dt><dd>${esc(rack.row)}</dd>
-      <dt>Height</dt><dd>${rack.height}U</dd>
-      <dt>Used</dt><dd>${Math.min(rack.height, used)}U</dd>
-      <dt>Free</dt><dd>${Math.max(0, rack.height - used)}U</dd>
-      <dt>Devices</dt><dd>${rack.devices.length}</dd></dl>`;
+    const a = pick.asset || pick.rack;
+    if (!a) return;
+    const byType = {};
+    for (const d of a.devices) byType[d.device_type] =
+      (byType[d.device_type] || 0) + 1;
+    el.innerHTML = `<h3>${esc(a.label)}</h3>` + twinDl([
+      ["Type", Twin3D.KIND[a.kind]?.label || a.kind],
+      ["Room", a.room], ["Row", a.row],
+      ["Status", a.status],
+      ...(a.kind === "rack" ? [
+        ["Height", a.heightU + "U"],
+        ["Used / free", `${a.usedU}U / ${a.heightU - a.usedU}U`],
+        ["Occupancy", a.occupancy + "%"]] : []),
+      ["Devices", a.devices.length],
+      ["Contents", Object.entries(byType)
+        .map(([t, n]) => `${t} × ${n}`).join(", ") || "None recorded"],
+      ["Pending review", a.pending],
+      ["Anomalies flagged", a.anomalies],
+      ...(a.captureName ? [["Source capture", a.captureName]] : []),
+    ]);
   }
 }
 function renderBaselineSummaries() {
@@ -1806,7 +1944,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   await loadTaxonomy();
   state.config = Audit.loadConfig(Object.keys(FALLBACK_TAXONOMY));
   state.role = Audit.loadRole();
-  restoreInventory();
+  checkSavedSession();
   renderCatalogue();
   applyRole();
   renderBaselineSummaries();
@@ -1859,6 +1997,8 @@ document.addEventListener("DOMContentLoaded", async () => {
     if (id !== undefined) removeCapture(Number(id));
   });
   $("load-sample").addEventListener("click", loadSample);
+  $("resume-previous")?.addEventListener("click", resumePreviousSession);
+  $("discard-previous")?.addEventListener("click", discardPreviousSession);
   $("filter-review").addEventListener("change", renderInventory);
   $("export-excel").addEventListener("click", exportExcel);
   $("export-csv").addEventListener("click", exportCsv);
@@ -1928,6 +2068,38 @@ document.addEventListener("DOMContentLoaded", async () => {
         b.classList.toggle("active", b === btn));
       state.twin?.setFace(btn.dataset.twinFace);
     }));
+  document.querySelectorAll("[data-twin-mode]").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      document.querySelectorAll("[data-twin-mode]").forEach((b) =>
+        b.classList.toggle("active", b === btn));
+      refreshTwin();
+      state.twin?.setMode(btn.dataset.twinMode);
+    }));
+  document.querySelectorAll("[data-twin-layer]").forEach((box) =>
+    box.addEventListener("change", () =>
+      state.twin?.setLayers({ [box.dataset.twinLayer]: box.checked })));
+  $("twin-color-mode")?.addEventListener("change", (e) =>
+    state.twin?.setColorMode(e.target.value));
+  $("twin-elevation-row")?.addEventListener("change", (e) =>
+    state.twin?.setElevationRow(e.target.value));
+  const applyTwinFilter = () => {
+    refreshTwin();
+    state.twin?.setFilter({ query: $("twin-search").value.trim(),
+      type: $("twin-filter-type").value,
+      status: $("twin-filter-status").value });
+    refreshTwin();
+  };
+  ["twin-search", "twin-filter-type", "twin-filter-status"].forEach((id) =>
+    $(id)?.addEventListener("input", applyTwinFilter));
+  $("twin-snapshot")?.addEventListener("click", () => {
+    refreshTwin();
+    const url = state.twin?.snapshot();
+    if (!url) return;
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "digital-twin-" + exportFilename("png").slice(10);
+    a.click();
+  });
   $("role-select").addEventListener("change", (e) => {
     state.role = e.target.value;
     Audit.saveRole(state.role);
@@ -1953,6 +2125,9 @@ document.addEventListener("DOMContentLoaded", async () => {
     download("inventory-project-" + exportFilename("json").slice(10, 20) + ".json", JSON.stringify({
       inventory: state.inventory, baseline: state.baseline,
       manual: state.manual, config: state.config,
+      twin: { summary: twinSummaryData(),
+        captures: [...state.captures, ...state.twinCaptures]
+          .map((c) => ({ name: c.name || "", tags: c.tags || {} })) },
     }, null, 2), "application/json");
     setStatus("project-status", "Project exported (metadata only, no images).", "ok");
   });
@@ -1965,6 +2140,8 @@ document.addEventListener("DOMContentLoaded", async () => {
       state.inventory = Array.isArray(data.inventory) ? data.inventory : [];
       state.baseline = Array.isArray(data.baseline) ? data.baseline : [];
       state.manual = Array.isArray(data.manual) ? data.manual : [];
+      state.twinCaptures = Array.isArray(data.twin?.captures)
+        ? data.twin.captures : [];
       if (data.config) {
         state.config = data.config;
         Audit.saveConfig(state.config);
@@ -2249,4 +2426,5 @@ window.DCIA = { state, reportItems, auditRecords, discrepancyData,
   kpiData, exportExcel, exportCsv, exportJson, refreshTwin, renderInventory,
   renderCaptures, renderReportState, reviewCounts, pendingCount, canExport,
   exportFilename, addCapture, removeCapture, clearCaptures, newBatch,
-  resetSession, renderBaselineSummaries, importReference, loadSample };
+  resetSession, renderBaselineSummaries, importReference, loadSample,
+  checkSavedSession, resumePreviousSession, discardPreviousSession };
