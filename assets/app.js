@@ -572,6 +572,9 @@ function addDetectionsToInventory(capture, detections, opts = {}) {
       capture_label_text: capture.labelsText || "",
       serial_text: det.serial || det.label_text || det.ocr_text || det.text || "",
       bbox_x: det.x, bbox_y: det.y, bbox_width: det.width, bbox_height: det.height,
+      image_width: capture.width || null, image_height: capture.height || null,
+      original_class: entry.name, original_u_position: uPos,
+      original_u_height: uHeight, corrected: false,
       source_image: capture.name,
       review_status: (det.confidence == null || det.confidence < reviewThreshold)
         ? "needs_review" : "pending",
@@ -859,6 +862,23 @@ function renderReportState() {
   for (const id of ["export-excel", "export-csv", "export-json"]) {
     const el = $(id);
     if (el) el.disabled = !enabled;
+  }
+  const trainingBtn = $("export-training");
+  if (trainingBtn) {
+    const t = trainingExportSummary();
+    trainingBtn.disabled = !Audit.can(state.role, "export") || !t.approved;
+    const tStatus = $("training-status");
+    if (tStatus) {
+      tStatus.textContent = !Audit.can(state.role, "export")
+        ? "This role cannot export training data."
+        : !t.approved
+          ? "No approved items yet. Approved and corrected items become training labels."
+          : `${plural(t.exportable, "approved item")} ready as training labels` +
+            ` (${t.corrected} corrected)` +
+            (t.skipped ? `; ${plural(t.skipped, "approved item")} cannot be labelled (image or box missing)` : "") +
+            (t.pending ? `; ${plural(t.pending, "pending item")} excluded` : "") + ".";
+      tStatus.className = "status";
+    }
   }
 }
 
@@ -1382,12 +1402,14 @@ function crc32(bytes) {
     c = (c >>> 8) ^ CRC_TABLE[(c ^ bytes[i]) & 0xff];
   return (c ^ -1) >>> 0;
 }
-function zipStore(files) {
+function zipStore(files, type =
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet") {
   const enc = new TextEncoder();
   const chunks = [], central = [];
   let offset = 0;
-  for (const [name, text] of files) {
-    const nameB = enc.encode(name), data = enc.encode(text);
+  for (const [name, content] of files) {
+    const nameB = enc.encode(name);
+    const data = content instanceof Uint8Array ? content : enc.encode(content);
     const crc = crc32(data);
     const head = new DataView(new ArrayBuffer(30));
     head.setUint32(0, 0x04034b50, true); head.setUint16(4, 20, true);
@@ -1409,7 +1431,7 @@ function zipStore(files) {
   end.setUint16(8, files.length, true); end.setUint16(10, files.length, true);
   end.setUint32(12, cenSize, true); end.setUint32(16, offset, true);
   return new Blob([...chunks, ...central, new Uint8Array(end.buffer)],
-    { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
+    { type });
 }
 const xmlEsc = (v) => String(v ?? "").replace(/&/g, "&amp;")
   .replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -1600,6 +1622,314 @@ function exportExcel() {
     zipStore(files));
 }
 
+/* ---------------- training-data feedback export ----------------
+   Approved/corrected detections become human labels for the next
+   training round. No automatic labelling: only items a reviewer
+   approved (including edits) are labelled, pending items are
+   excluded, and images leave the device only in this explicit
+   export. Rejected items are listed in the manifest as hard
+   negatives and, on request, included as empty-label images. */
+function isCorrected(r) {
+  return Boolean(r.corrected) ||
+    (r.original_class !== undefined && r.original_class !== r.class) ||
+    (r.original_u_position !== undefined &&
+      r.original_u_position !== r.u_position) ||
+    (r.original_u_height !== undefined &&
+      r.original_u_height !== r.u_height);
+}
+function captureForRow(r) {
+  return state.captures.find((c) => String(c.id) === String(r.capture_id)) ||
+    state.captures.find((c) => c.name === r.source_image) || null;
+}
+function trainingRowIssue(r) {
+  if (!EQUIPMENT_TYPES.includes(r.class)) {
+    return `class "${r.class}" is not one of the 11 trained classes`;
+  }
+  if (![r.bbox_x, r.bbox_y, r.bbox_width, r.bbox_height]
+      .every((v) => Number.isFinite(v)) || r.bbox_width <= 0 ||
+      r.bbox_height <= 0) {
+    return "no detection box recorded";
+  }
+  const cap = captureForRow(r);
+  if (!cap || !cap.dataUrl) {
+    return "source image no longer in the capture queue (cleared or restored session)";
+  }
+  if (!(cap.width || r.image_width) || !(cap.height || r.image_height)) {
+    return "source image dimensions unknown";
+  }
+  return "";
+}
+function trainingExportSummary() {
+  const approved = state.inventory.filter(
+    (r) => r.review_status === "approved");
+  const exportable = approved.filter((r) => !trainingRowIssue(r));
+  return {
+    approved: approved.length,
+    corrected: approved.filter(isCorrected).length,
+    exportable: exportable.length,
+    skipped: approved.length - exportable.length,
+    rejected: state.inventory.filter(
+      (r) => r.review_status === "rejected").length,
+    pending: pendingCount(),
+  };
+}
+function yoloLabelLine(r, cap) {
+  const imgW = cap.width || r.image_width;
+  const imgH = cap.height || r.image_height;
+  let { bbox_x: cx, bbox_y: cy, bbox_width: w, bbox_height: h } = r;
+  // Reflect a corrected U position/height in the box geometry where
+  // the original estimate is known: shift/scale vertically in
+  // proportion to rack height. Type corrections change the class index.
+  const rackU = r.rack_height || 42;
+  if (Number.isFinite(r.original_u_height) && r.original_u_height > 0 &&
+      Number.isFinite(r.u_height) && r.u_height !== r.original_u_height) {
+    h = h * r.u_height / r.original_u_height;
+  }
+  if (Number.isFinite(r.original_u_position) &&
+      Number.isFinite(r.u_position) &&
+      r.u_position !== r.original_u_position) {
+    cy -= (r.u_position - r.original_u_position) / rackU * imgH;
+  }
+  const clamp01 = (v) => Math.min(1, Math.max(0, v));
+  const x1 = clamp01((cx - w / 2) / imgW), x2 = clamp01((cx + w / 2) / imgW);
+  const y1 = clamp01((cy - h / 2) / imgH), y2 = clamp01((cy + h / 2) / imgH);
+  if (x2 - x1 <= 0 || y2 - y1 <= 0) return null;
+  const f = (v) => v.toFixed(6);
+  return `${EQUIPMENT_TYPES.indexOf(r.class)} ${f((x1 + x2) / 2)} ` +
+    `${f((y1 + y2) / 2)} ${f(x2 - x1)} ${f(y2 - y1)}`;
+}
+async function captureImageBytes(cap) {
+  const url = cap.dataUrl || "";
+  const m = url.match(/^data:([^;,]+)?(;base64)?,([\s\S]*)$/);
+  if (m) {
+    const mime = m[1] || "image/jpeg";
+    let bytes;
+    if (m[2]) {
+      const bin = atob(m[3].replace(/\s/g, ""));
+      bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    } else {
+      bytes = new TextEncoder().encode(decodeURIComponent(m[3]));
+    }
+    return { bytes, mime };
+  }
+  const res = await fetch(url); // blob: URL for a local capture
+  const blob = await res.blob();
+  return { bytes: new Uint8Array(await blob.arrayBuffer()),
+    mime: blob.type || "image/jpeg" };
+}
+function trainingImageName(cap, mime, used) {
+  const extByMime = { "image/jpeg": ".jpg", "image/png": ".png",
+    "image/webp": ".webp", "image/gif": ".gif", "image/bmp": ".bmp" };
+  let stem = String(cap.name || "capture")
+    .replace(/\.[^.]*$/, "").replace(/[^A-Za-z0-9._-]+/g, "-")
+    .replace(/^-+|-+$/g, "") || "capture";
+  stem = `${cap.id}-${stem}`;
+  let name = stem + (extByMime[mime] ||
+    (String(cap.name).match(/\.[A-Za-z0-9]+$/) || [".jpg"])[0].toLowerCase());
+  let n = 2;
+  while (used.has(name)) name = `${stem}-${n++}${name.slice(stem.length)}`;
+  used.add(name);
+  return name;
+}
+async function buildTrainingDataExport(opts = {}) {
+  const includeRejected = Boolean(opts.includeRejected);
+  const approved = state.inventory.filter(
+    (r) => r.review_status === "approved");
+  const rejected = state.inventory.filter(
+    (r) => r.review_status === "rejected");
+  const byCapture = new Map(); // capture -> {labels:[], items:[]}
+  const skipped = [];
+  const countsPerClass = Object.fromEntries(
+    EQUIPMENT_TYPES.map((t) => [t, 0]));
+  let corrected = 0;
+  for (const r of approved) {
+    const issue = trainingRowIssue(r);
+    if (issue) {
+      skipped.push({ class: r.class, source_image: r.source_image || "",
+        capture_id: r.capture_id ?? "", reason: issue });
+      continue;
+    }
+    const cap = captureForRow(r);
+    const line = yoloLabelLine(r, cap);
+    if (!line) {
+      skipped.push({ class: r.class, source_image: r.source_image || "",
+        capture_id: r.capture_id ?? "",
+        reason: "detection box falls outside the image" });
+      continue;
+    }
+    if (!byCapture.has(cap)) byCapture.set(cap, { labels: [], items: [] });
+    const entry = byCapture.get(cap);
+    entry.labels.push(line);
+    const wasCorrected = isCorrected(r);
+    if (wasCorrected) corrected++;
+    countsPerClass[r.class]++;
+    entry.items.push({
+      class: r.class, class_index: EQUIPMENT_TYPES.indexOf(r.class),
+      confidence: r.confidence ?? null, corrected: wasCorrected,
+      original_class: r.original_class ?? r.class,
+      u_position: r.u_position ?? null, u_height: r.u_height ?? null,
+      original_u_position: r.original_u_position ?? r.u_position ?? null,
+      vendor: r.vendor || "", model: r.model || "",
+      serial: serialAndLabels(r).serial,
+    });
+  }
+  const hardNegatives = rejected.map((r) => ({
+    class: r.class, confidence: r.confidence ?? null,
+    source_image: r.source_image || "", capture_id: r.capture_id ?? "",
+    room: r.room || "", rack: r.rack || "", view: r.view || "",
+    u_position: r.u_position ?? null,
+    bbox: [r.bbox_x, r.bbox_y, r.bbox_width, r.bbox_height]
+      .every((v) => Number.isFinite(v))
+      ? { x: r.bbox_x, y: r.bbox_y, width: r.bbox_width,
+          height: r.bbox_height } : null,
+  }));
+  if (includeRejected) {
+    for (const r of rejected) {
+      const cap = captureForRow(r);
+      if (cap && cap.dataUrl && !byCapture.has(cap)) {
+        byCapture.set(cap, { labels: [], items: [] });
+      }
+    }
+  }
+  const files = [], images = [], usedNames = new Set();
+  for (const [cap, entry] of byCapture) {
+    const { bytes, mime } = await captureImageBytes(cap);
+    const name = trainingImageName(cap, mime, usedNames);
+    const stem = name.replace(/\.[^.]*$/, "");
+    files.push([`images/${name}`, bytes]);
+    files.push([`labels/${stem}.txt`,
+      entry.labels.length ? entry.labels.join("\n") + "\n" : ""]);
+    images.push({
+      file: `images/${name}`, label_file: `labels/${stem}.txt`,
+      source_image: cap.name, capture_id: cap.id,
+      width: cap.width || null, height: cap.height || null,
+      tags: cap.tags || {}, labels: entry.items.length,
+      hard_negative: entry.labels.length === 0,
+      items: entry.items,
+    });
+  }
+  const manifest = {
+    generated_at: new Date().toISOString(),
+    purpose: "Human-labelled correction feedback for the next training round. Approved/corrected items only; pending items excluded; no automatic labelling.",
+    model: {
+      engine: state.engine,
+      name: CFG.selfHosted?.modelUrl || "assets/model/dcia-yolo11n.onnx",
+      classes: EQUIPMENT_TYPES,
+      confidence_threshold: CFG.selfHosted?.confidenceThreshold ?? 0.25,
+      review_threshold: parseFloat($("review-threshold")?.value) || 0.5,
+    },
+    include_rejected_as_hard_negatives: includeRejected,
+    counts: {
+      images: images.length,
+      labelled_images: images.filter((i) => i.labels > 0).length,
+      hard_negative_images: images.filter((i) => i.hard_negative).length,
+      labels: Object.values(countsPerClass).reduce((a, b) => a + b, 0),
+      approved_items: approved.length,
+      corrected_items: corrected,
+      rejected_items: rejected.length,
+      pending_items_excluded: pendingCount(),
+      skipped_approved_items: skipped.length,
+      per_class: countsPerClass,
+    },
+    images,
+    rejected_hard_negatives: hardNegatives,
+    skipped_approved_items: skipped,
+  };
+  const dataYaml = [
+    "# Correction feedback export. Split before training:",
+    "#   python selfhosted/ingest_feedback.py <this-zip>",
+    "path: .",
+    "train: images",
+    "val: images",
+    "names:",
+    ...EQUIPMENT_TYPES.map((t, i) => `  ${i}: ${JSON.stringify(t)}`),
+    "",
+  ].join("\n");
+  const readme = [
+    "Training data: correction feedback export",
+    "=========================================",
+    "",
+    "Contents",
+    "  images/        Capture images with approved or corrected items.",
+    "  labels/        One YOLO label file per image: class cx cy w h,",
+    "                 normalised to [0, 1], class order as in data.yaml.",
+    "  data.yaml      Class names (11 trained classes, fixed order).",
+    "  manifest.json  Counts per class, approved vs corrected totals,",
+    "                 source capture tags, model and thresholds,",
+    "                 rejected items as hard negatives, skipped items.",
+    "",
+    "How the labels were made",
+    "  Every label is a detection a reviewer approved in the tool,",
+    "  including edits to type or U position. Pending items are",
+    "  excluded. Nothing was labelled automatically.",
+    "  Rejected items are listed in manifest.json under",
+    "  rejected_hard_negatives. If the hard-negative option was",
+    "  selected, images whose only reviewed items were rejected are",
+    "  included with an empty label file, so the model learns those",
+    "  detections were wrong.",
+    "",
+    "Use in the next training round",
+    "  1. Ingest and split (train/val):",
+    "       python selfhosted/ingest_feedback.py <this-zip>",
+    "     This writes training-data/feedback/ with images/train,",
+    "     images/val, labels/train, labels/val and data.yaml.",
+    "  2. Merge with the existing dataset or train from the current",
+    "     weights; keep a held-out validation set that was not used",
+    "     for training, and compare per-class AP before shipping.",
+    "  3. Do not train and validate on the same images: data.yaml in",
+    "     this zip points both at images/ only as a placeholder until",
+    "     the ingest script makes the split.",
+    "",
+    "Notes",
+    "  Approved items whose source image had been cleared from the",
+    "  capture queue, or whose class is outside the 11 trained",
+    "  classes, are listed under skipped_approved_items in",
+    "  manifest.json and are not in this zip. Export before clearing",
+    "  captures to keep every approved item.",
+    "",
+  ].join("\n");
+  files.push(["data.yaml", dataYaml]);
+  files.push(["manifest.json", JSON.stringify(manifest, null, 2)]);
+  files.push(["README.txt", readme]);
+  return { files, manifest,
+    blob: zipStore(files, "application/zip") };
+}
+async function exportTrainingData() {
+  const status = (msg, kind) => setStatus("training-status", msg, kind);
+  if (!Audit.can(state.role, "export")) {
+    status("This role cannot export training data. Switch role in the header if required.", "error");
+    return false;
+  }
+  const summary = trainingExportSummary();
+  if (!summary.approved) {
+    status("No approved items yet. Approve or correct items in review & approval (step 4) first; pending items are not exported.", "error");
+    return false;
+  }
+  if (!summary.exportable) {
+    status(`${plural(summary.approved, "approved item")}, but none can be labelled: source images or detection boxes are missing (see manifest rules). Export before clearing captures.`, "error");
+    return false;
+  }
+  const includeRejected = Boolean($("training-include-rejected")?.checked);
+  try {
+    const { blob, manifest } = await buildTrainingDataExport(
+      { includeRejected });
+    const date = exportFilename("zip").slice(10, 20);
+    download(`training-data-${date}.zip`, blob);
+    const c = manifest.counts;
+    status(`Training data exported: ${plural(c.images, "image")}, ` +
+      `${plural(c.labels, "label")} (${c.corrected_items} corrected), ` +
+      `${plural(c.pending_items_excluded, "pending item")} excluded` +
+      (c.skipped_approved_items
+        ? `, ${plural(c.skipped_approved_items, "approved item")} skipped (listed in manifest.json)` : "") +
+      ".", "ok");
+    return true;
+  } catch (err) {
+    status("Training data export failed: " + (err.message || err), "error");
+    return false;
+  }
+}
+
 /* ---------------- sample data (clearly labelled) ---------------- */
 function loadSample() {
   // Explicit sample load replaces any unresumed saved session offer.
@@ -1697,6 +2027,7 @@ function applyRole() {
   gate("reset-session-report", "capture");
   gate("clear-inventory", "review");
   gate("export-project", "export");
+  gate("export-training", "export");
   gate("cfg-save", "configure");
   gate("manual-from-approved", "baseline");
   document.querySelectorAll("#catalogue-table input, #catalogue-table select")
@@ -1917,6 +2248,17 @@ function saveEdit() {
       return;
     }
   }
+  const before = {
+    class: r.class, u_position: r.u_position, u_height: r.u_height,
+    vendor: r.vendor || "", model: r.model || "",
+    serial: serialAndLabels(r).serial, asset_tag: r.asset_tag || "",
+    hostname: r.hostname || "", room: r.room || "", rack: r.rack || "",
+  };
+  if (r.original_class === undefined) {
+    r.original_class = before.class;
+    r.original_u_position = before.u_position;
+    r.original_u_height = before.u_height;
+  }
   r.class = $("edit-type").value.trim() || r.class;
   r.category = state.config?.catalogue?.[r.class]?.category ||
     lookupClass(r.class).category;
@@ -1929,6 +2271,16 @@ function saveEdit() {
   r.hostname = $("edit-hostname").value.trim();
   r.room = $("edit-room").value.trim();
   r.rack = $("edit-rack").value.trim();
+  const after = {
+    class: r.class, u_position: r.u_position, u_height: r.u_height,
+    vendor: r.vendor, model: r.model, serial: r.serial,
+    asset_tag: r.asset_tag, hostname: r.hostname, room: r.room,
+    rack: r.rack,
+  };
+  if (Object.keys(before).some((k) => before[k] !== after[k])) {
+    r.corrected = true;
+    r.edited_at = new Date().toISOString();
+  }
   r.review_status = "approved";
   state.editingIndex = null;
   $("edit-panel").classList.add("hidden");
@@ -2003,6 +2355,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   $("export-excel").addEventListener("click", exportExcel);
   $("export-csv").addEventListener("click", exportCsv);
   $("export-json").addEventListener("click", exportJson);
+  $("export-training")?.addEventListener("click", exportTrainingData);
   $("clear-inventory").addEventListener("click", () => {
     if (!Audit.can(state.role, "review") || !state.inventory.length) return;
     if (typeof confirm === "function" &&
@@ -2423,7 +2776,9 @@ function initSources() {
 
 /* Test/automation hook (read-mostly handles into app state). */
 window.DCIA = { state, reportItems, auditRecords, discrepancyData,
-  kpiData, exportExcel, exportCsv, exportJson, refreshTwin, renderInventory,
+  kpiData, exportExcel, exportCsv, exportJson, buildTrainingDataExport,
+  exportTrainingData, trainingExportSummary, isCorrected, zipStore,
+  refreshTwin, renderInventory,
   renderCaptures, renderReportState, reviewCounts, pendingCount, canExport,
   exportFilename, addCapture, removeCapture, clearCaptures, newBatch,
   resetSession, renderBaselineSummaries, importReference, loadSample,
