@@ -30,7 +30,7 @@
 </script>
 <title>Data Centre Inventory Agent</title>
 <meta name="description" content="Build an inventory database of active and passive data centre elements from rack, HVAC, and power photos and videos.">
-<link rel="stylesheet" href="assets/style.css?v=20261217d">
+<link rel="stylesheet" href="assets/style.css?v=20261217f">
 </head>
 <body>
 <div class="shell">
@@ -292,6 +292,16 @@
           </label>
           <span id="barcode-status" class="status" role="status"></span>
         </div>
+        <div id="resume-session" class="resume-session hidden">
+          <div>
+            <strong>Previous session available.</strong>
+            <span id="resume-session-text">The app has opened empty.</span>
+          </div>
+          <div class="row">
+            <button id="resume-previous" class="btn btn-primary" type="button">Resume previous session</button>
+            <button id="discard-previous" class="btn btn-ghost" type="button">Discard and start empty</button>
+          </div>
+        </div>
         <div class="row capture-toolbar">
           <span id="capture-count" class="status" role="status">No captures queued.</span>
           <span class="spacer"></span>
@@ -407,16 +417,62 @@
           <span class="step">5</span>
           <div>
             <h2>3D Digital Twin</h2>
-            <p class="hint">Rooms, rows and racks from the approved inventory. Drag to orbit, scroll to zoom, shift-drag to pan, click a rack or device.</p>
+            <p class="hint">Facility view of the audited inventory: rooms, rows with hot and cold aisles, racks, battery string racks, UPS, HVAC and power cabinets. Placement is modelled from room, row and rack tags and detected equipment type; dimensions are indicative unless a room area is entered.</p>
           </div>
         </div>
-        <div class="row">
+        <div class="row twin-toolbar">
+          <div class="stream-tabs" role="tablist" aria-label="Twin view">
+            <button class="stream-tab active" data-twin-mode="3d" type="button">3D view</button>
+            <button class="stream-tab" data-twin-mode="plan" type="button">Floor plan</button>
+            <button class="stream-tab" data-twin-mode="elevation" type="button">Elevation</button>
+          </div>
           <div class="stream-tabs">
             <button class="stream-tab active" data-twin-face="front" type="button">Front</button>
             <button class="stream-tab" data-twin-face="rear" type="button">Rear</button>
           </div>
           <label class="inline"><input type="checkbox" id="twin-draft"> Include pending (draft)</label>
+          <button id="twin-snapshot" class="btn btn-ghost btn-small" type="button">Export snapshot PNG</button>
           <span id="twin-summary" class="status" role="status"></span>
+        </div>
+        <div class="row twin-toolbar">
+          <label>Search <input type="search" id="twin-search" placeholder="Rack, serial, vendor, model"></label>
+          <label>Type <select id="twin-filter-type">
+            <option value="">All types</option>
+            <option value="rack">Rack cabinet</option>
+            <option value="battery">Battery string rack</option>
+            <option value="ups">UPS cabinet</option>
+            <option value="hvac">HVAC unit</option>
+            <option value="power">Power cabinet</option>
+            <option value="Server">Server</option>
+            <option value="Network switch">Network switch</option>
+            <option value="PDU">PDU</option>
+            <option value="Battery string">Battery string</option>
+            <option value="UPS">UPS</option>
+          </select></label>
+          <label>Status <select id="twin-filter-status">
+            <option value="">All statuses</option>
+            <option>Approved</option>
+            <option>Pending review</option>
+            <option>Draft</option>
+          </select></label>
+          <label>Colour by <select id="twin-color-mode">
+            <option value="type">Equipment type</option>
+            <option value="occupancy">Occupancy</option>
+            <option value="status">Review status</option>
+          </select></label>
+          <label>Elevation row <select id="twin-elevation-row">
+            <option value="">All rows</option>
+          </select></label>
+        </div>
+        <div class="row twin-layers" aria-label="Twin layers">
+          <span class="hint">Layers:</span>
+          <label class="inline"><input type="checkbox" data-twin-layer="equipment" checked> Equipment</label>
+          <label class="inline"><input type="checkbox" data-twin-layer="capacity"> Capacity heatmap</label>
+          <label class="inline"><input type="checkbox" data-twin-layer="power"> Power</label>
+          <label class="inline"><input type="checkbox" data-twin-layer="cooling"> Cooling</label>
+          <label class="inline"><input type="checkbox" data-twin-layer="labels" checked> Labels</label>
+          <label class="inline"><input type="checkbox" data-twin-layer="anomalies"> Anomalies</label>
+          <span class="hint">Drag to orbit, scroll to zoom, shift-drag to pan. Select a room, aisle, asset or device for details.</span>
         </div>
         <div class="twin-layout">
           <canvas id="twin-canvas" class="twin-canvas" aria-label="3D digital twin"></canvas>
@@ -520,7 +576,7 @@
 <script src="assets/config.js"></script>
 <script src="assets/selfhosted.js"></script>
 <script src="assets/audit.js?v=20261217c"></script>
-<script src="assets/twin3d.js?v=20261217c"></script>
-<script src="assets/app.js?v=20261217d"></script>
+<script src="assets/twin3d.js?v=20261217f"></script>
+<script src="assets/app.js?v=20261217f"></script>
 </body>
 </html>

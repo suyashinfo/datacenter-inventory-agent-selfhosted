@@ -127,11 +127,14 @@ Open `index.html` from any static host (or GitHub Pages, see below).
    JSON from approved items, after review. While items are pending,
    export is held with a pending count; ticking **Draft report** exports
    immediately with pending items included and the file marked draft.
-   Inventory persists in the browser between visits until cleared.
+   The app always opens empty. If inventory from a previous visit is
+   stored on the device, it is offered as **Resume previous session**
+   and is loaded only when selected; **Discard and start empty**
+   removes it.
 
 A **Load sample data** button fills the table with clearly labelled demo
-rows so you can see the layout. Sample rows are not real detections —
-clear them before real use.
+rows so you can see the layout. Sample data loads only when that button
+is selected, never on open. Sample rows are not real detections.
 
 ## Self-hosted model
 
@@ -305,12 +308,36 @@ visitor's browser.
   approved items form the saved inventory, the 3D twin and the report.
   A draft toggle includes pending items and marks the report as draft.
   Project export/import (JSON, metadata only, no images) resumes a
-  session; inventory and configuration persist in localStorage as
-  metadata only.
-- **3D Digital Twin:** hand-rolled canvas renderer (`assets/twin3d.js`,
-  no external library), rooms, rows and racks with devices placed by
-  Start U and Height U, free U visible, front/rear toggle, orbit, zoom,
-  pan and click-for-details.
+  session. Inventory and configuration are stored in localStorage as
+  metadata only; on open the inventory starts empty and a stored
+  session is restored only via **Resume previous session**.
+- **3D Digital Twin:** facility scene renderer (`assets/twin3d.js`,
+  hand-rolled canvas, no external library, zero external calls).
+  Design follows established DCIM presentation patterns (Sunbird
+  dcTrack, Nlyte, Device42): drill-down from floor to room, row,
+  cabinet and device; colour-coded floor-map overlays for capacity,
+  power and cooling; rack elevation views; search-and-locate on the
+  floor plan. Scene model: Site, room floor plates with grid and
+  dimensions, rows with labelled hot and cold aisles, rack cabinets
+  (devices by Start U and Height U, free U visible), open-frame
+  battery string racks with shelf tiers and battery blocks, UPS
+  cabinets, HVAC units, power cabinets and generic equipment shelves.
+  Views: 3D orbit, top-down floor plan, front elevation per row.
+  Layers: equipment, capacity heatmap by rack occupancy, power,
+  cooling, labels, anomalies. Colour by equipment type, occupancy or
+  review status. Search and filter by type and status; select a room,
+  aisle, asset or device for inventory details, counts, occupancy and
+  pending review. Export a twin snapshot PNG; the twin summary (rooms,
+  rows, assets by kind, devices, mean rack occupancy) is included in
+  the Excel Summary and KPIs sheets, and project JSON preserves the
+  layout (inventory plus capture tags, metadata only).
+  Placement is modelled from capture tags (room, row, rack, view) and
+  detected equipment type, not photogrammetry: battery, power and
+  HVAC captures create their own assets even with zero approved
+  detections (draft placeholders), untagged captures collect in an
+  Unassigned zone, and room dimensions are indicative unless a room
+  area tag is entered (then shown as entered area with modelled
+  floor plate).
 - **Baseline discrepancies:** import a customer baseline (Excel or CSV,
   Devices layout). Matching runs by serial, asset tag, hostname, then
   room, rack, U and type. The Discrepancies sheet lists missing, extra,
