@@ -11,11 +11,11 @@ window.DCIA_CONFIG = {
     modelUrl: "assets/model/dcia-yolo11n.onnx",
     metaUrl: "assets/model/model.json",
     imgsz: 512,
-    confidenceThreshold: 0.3,
+    confidenceThreshold: 0.25,
     classes: [
       "Server", "Network switch", "Router", "Firewall",
       "Patch panel", "Rack cabinet", "Empty rack space", "HVAC unit",
-      "PDU", "Battery string",
+      "PDU", "Battery string", "UPS",
     ],
   },
   // Optional Roboflow engine (visitor supplies their own key).

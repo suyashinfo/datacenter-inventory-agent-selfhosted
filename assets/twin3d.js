@@ -275,7 +275,8 @@
         const p = this.project({ x: rack.x + RACK_W / 2,
           y: rack.height * U_H + 0.28, z: rack.z + RACK_D / 2 });
         if (!p) continue;
-        const text = rack.rack || rack.room || "Rack";
+        const text = (rack.rack || rack.room || "Rack") +
+          (rack.placeholder && !rack.devices.some((d) => d.device_type !== "Rack cabinet") ? " (draft)" : "");
         const wText = ctx.measureText(text).width + 10;
         ctx.fillStyle = "rgba(255,255,255,.92)";
         ctx.beginPath();
@@ -387,9 +388,10 @@
       const rackName = rec.rack || "Unassigned rack";
       if (!racks.has(rackName)) {
         racks.set(rackName, { room: roomName, row: rowName,
-          rack: rackName, height: rec.rack_height || 42, devices: [] });
+          rack: rackName, height: rec.rack_height || 42, devices: [], placeholder: false });
       }
       const rack = racks.get(rackName);
+      if (rec.placeholder) rack.placeholder = true;
       if (rec.rack_height) rack.height = rec.rack_height;
       rack.devices.push({ ...rec,
         color: catalogue?.[rec.device_type]?.color });

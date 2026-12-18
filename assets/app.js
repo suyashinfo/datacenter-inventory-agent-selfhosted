@@ -127,7 +127,7 @@ function setEngine(engine, persist = true) {
     $("connect-hint").textContent =
       "Detection model included with the application.";
     $("engine-name").textContent = "Built-in model";
-    $("engine-meta").textContent = "10 classes";
+    $("engine-meta").textContent = "11 classes";
     $("engine-badge").textContent = "Built-in model";
     $("sidebar-note").textContent = "Model included with the application.";
   } else {
@@ -336,6 +336,14 @@ function captureCardHtml(cap) {
       <div class="tags">${esc([cap.tags.site, cap.tags.room, cap.tags.row,
         cap.tags.rack, cap.tags.view].filter(Boolean).join(" / ") || "untagged")}</div>
       <div class="state ${cap.status}">${esc(stateText)}</div>
+      <div class="capture-tags">
+        <input type="text" data-cap-room="${cap.id}" value="${esc(cap.tags.room || "")}" placeholder="Room" aria-label="Room">
+        <input type="text" data-cap-rack="${cap.id}" value="${esc(cap.tags.rack || "")}" placeholder="Rack ID" aria-label="Rack ID">
+        <select data-cap-view="${cap.id}" aria-label="View">
+          ${["mixed","front","back","hvac","power","room","serial-closeup"].map((v) =>
+            `<option value="${v}"${cap.tags.view === v ? " selected" : ""}>${{mixed:"Mixed",front:"Rack front",back:"Rack back",hvac:"HVAC",power:"Power",room:"Room overview","serial-closeup":"Serial close-up"}[v]}</option>`).join("")}
+        </select>
+      </div>
       ${cap.labelsText ? `<div class="tags">Label text: ${esc(cap.labelsText.slice(0, 120))}</div>` : ""}
     </div>
   </div>`;
@@ -345,6 +353,24 @@ function renderCaptures() {
   $("capture-list").innerHTML = state.captures.map(captureCardHtml).join("");
   $("run-all").disabled = state.captures.length === 0;
 }
+document.addEventListener("change", (e) => {
+  const el = e.target;
+  const roomId = el.dataset?.capRoom, rackId = el.dataset?.capRack,
+    viewId = el.dataset?.capView;
+  const id = Number(roomId || rackId || viewId);
+  if (!id) return;
+  const cap = state.captures.find((c) => c.id === id);
+  if (!cap) return;
+  if (roomId) cap.tags.room = el.value.trim();
+  if (rackId) cap.tags.rack = el.value.trim();
+  if (viewId) cap.tags.view = el.value;
+  for (const r of state.inventory) {
+    if (r.capture_id === cap.id) {
+      r.room = cap.tags.room; r.rack = cap.tags.rack; r.view = cap.tags.view;
+    }
+  }
+  renderInventory(); refreshTwin();
+});
 
 /* Update one card in place so a 100-capture run does not re-render
    (and re-decode) every thumbnail after each capture. */
@@ -665,7 +691,7 @@ const DEVICE_HEADERS = ["Room", "Rack", "Record", "Face", "Device ID",
   "AI confidence", "Status", "Review date"];
 const EQUIPMENT_TYPES = ["Server", "Network switch", "Router", "Firewall",
   "Patch panel", "Rack cabinet", "Empty rack space", "HVAC unit", "PDU",
-  "Battery string"];
+  "Battery string", "UPS"];
 
 function inventorySummary() {
   const counts = {};
@@ -680,6 +706,7 @@ function inventorySummary() {
 }
 
 function faceFromView(view) {
+  if (!view || view === "mixed") return "Mixed";
   const v = String(view || "").trim();
   const lower = v.toLowerCase();
   if (lower.includes("back") || lower.includes("rear")) return "Rear";
@@ -1410,12 +1437,30 @@ function refreshTwin() {
   }
   const includePending = $("twin-draft")?.checked;
   const records = auditRecords(includePending);
-  const racks = Twin3D.layout(records, state.config?.catalogue);
+  // Draft placeholder racks for captures with no approved items yet, so the
+  // room structure is visible before review. Counts stay approved-only.
+  const represented = new Set(records.map((r) =>
+    `${r.room || ""}|${r.row || ""}|${r.rack || ""}`));
+  const placeholders = [];
+  for (const cap of state.captures) {
+    const t = cap.tags || {};
+    if (!t.room && !t.rack) continue;
+    const key = `${t.room || ""}|${t.row || ""}|${t.rack || ""}`;
+    if (represented.has(key)) continue;
+    represented.add(key);
+    placeholders.push({ room: t.room || "Unassigned room", row: t.row || "A",
+      rack: t.rack || "Unassigned rack", rack_height: t.rack_height || 42,
+      device_type: "Rack cabinet", placeholder: true });
+  }
+  const racks = Twin3D.layout([...records, ...placeholders],
+    state.config?.catalogue);
   state.twin.setData(racks);
-  const rooms = new Set(records.map((r) => r.room || ""));
+  const rooms = new Set([...records, ...placeholders].map((r) => r.room || ""));
   setStatus("twin-summary",
     `${plural(rooms.size, "room")}, ${plural(racks.length, "rack")}, ` +
-    `${plural(records.length, "device")}${includePending ? " (draft)" : ""}.`);
+    `${plural(records.length, "device")}${includePending ? " (draft)" : ""}` +
+    `${placeholders.length
+      ? `, ${plural(placeholders.length, "rack")} awaiting review (draft)` : ""}.`);
 }
 function showTwinDetails(pick) {
   const el = $("twin-details");
