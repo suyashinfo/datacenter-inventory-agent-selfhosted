@@ -528,6 +528,13 @@
           <button id="export-json" class="btn" type="button" disabled>Export JSON</button>
         </div>
         <div class="row">
+          <label class="inline"><input type="checkbox" id="training-include-rejected"> Include rejected as hard negatives (empty-label images)</label>
+          <span class="spacer"></span>
+          <button id="export-training" class="btn" type="button" disabled>Export training data</button>
+        </div>
+        <p class="hint">Training data: approved and corrected items only, as images with YOLO labels for the next training round. Pending items are excluded. Images leave this device only in this export, when you select it.</p>
+        <span id="training-status" class="status" role="status"></span>
+        <div class="row">
           <button id="export-project" class="btn btn-ghost" type="button">Export project</button>
           <label class="btn btn-ghost file-btn">Import project
             <input type="file" id="import-project" accept=".json,application/json" hidden>
@@ -577,6 +584,6 @@
 <script src="assets/selfhosted.js"></script>
 <script src="assets/audit.js?v=20261217c"></script>
 <script src="assets/twin3d.js?v=20261217f"></script>
-<script src="assets/app.js?v=20261217f"></script>
+<script src="assets/app.js?v=20261217g"></script>
 </body>
 </html>

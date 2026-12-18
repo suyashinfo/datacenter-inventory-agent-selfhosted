@@ -127,6 +127,8 @@ Open `index.html` from any static host (or GitHub Pages, see below).
    JSON from approved items, after review. While items are pending,
    export is held with a pending count; ticking **Draft report** exports
    immediately with pending items included and the file marked draft.
+   **Export training data** in the same step packages approved and
+   corrected items as labelled images for the next training round.
    The app always opens empty. If inventory from a previous visit is
    stored on the device, it is offered as **Resume previous session**
    and is loaded only when selected; **Discard and start empty**
@@ -275,8 +277,10 @@ commercial-grade accuracy on real sites:
    `model.json` via `selfhosted/export_onnx.py`. The web UI picks it up
    unchanged; no server deploy.
 6. **Close the loop** — items flagged `needs_review` in production are the
-   highest-value new labels. Export them, correct, retrain, and version
-   the model.
+   highest-value new labels. Reviewers approve or correct them in the
+   tool, then **Export training data** (Report step) packages the
+   approved/corrected items as images with YOLO labels. Ingest with
+   `selfhosted/ingest_feedback.py`, retrain, and version the model.
 
 ## Deployment: GitHub Pages
 
@@ -352,6 +356,27 @@ visitor's browser.
   the code is decoded with the browser BarcodeDetector where available
   (graceful message otherwise) with label-text fallback, then attached
   to a chosen device or set as the asset tag for the next capture.
+- **Correction feedback export:** the Report step's **Export training
+  data** button downloads one zip for the next training round:
+  `images/` for captures with approved or corrected items, YOLO
+  `labels/` (class index in the fixed 11-class order, normalised
+  centre/width/height from the detection box; edited type and U
+  position/height are reflected), `data.yaml`, `manifest.json`
+  (counts per class, approved vs corrected, source capture tags,
+  model and thresholds, skipped items with reasons) and `README.txt`.
+  Only approved/corrected items are labelled; pending items are
+  excluded and nothing is labelled automatically. Rejected items are
+  listed in the manifest as hard negatives; ticking the option also
+  includes rejected-only images with empty label files. Images leave
+  the device only in this explicit export, so export before clearing
+  captures: approved items whose image has been cleared are skipped
+  and listed in the manifest. Role-gated like the other exports.
+  Ingest and split with
+  `python selfhosted/ingest_feedback.py training-data-<date>.zip`,
+  which validates class order and label coordinates and writes
+  `training-data/feedback/` (`images/{train,val}`,
+  `labels/{train,val}`, `data.yaml`) ready to merge with the existing
+  dataset.
 - **Platform configuration:** editable device catalogue (category,
   default height, colour), labelling conventions (device ID prefix,
   asset tag pattern) and local roles for the pilot: Admin configures
