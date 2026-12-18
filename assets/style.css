@@ -337,3 +337,28 @@ tbody tr:hover { background: #fbfaff; }
 @media (max-width: 900px) { .twin-layout { grid-template-columns: 1fr; } .twin-canvas { height: 420px; } }
 .capture-tags { display: flex; gap: 6px; margin-top: 8px; }
 .capture-tags input, .capture-tags select { flex: 1; min-width: 0; padding: 5px 7px; font-size: 12px; border: 1px solid var(--line, #d8dce8); border-radius: 6px; background: #fff; }
+
+/* ---------- workflow lifecycle: batches, review gate, report ---------- */
+.capture-toolbar { margin-top: 16px; }
+.btn-danger { color: #b3261e; }
+.btn-danger:hover { background: #fdecea; color: #b3261e; }
+.btn:disabled { opacity: .55; cursor: not-allowed; }
+.capture-empty {
+  grid-column: 1 / -1; border: 1px dashed var(--line); border-radius: 12px;
+  padding: 22px; text-align: center; color: var(--muted); font-size: 13px;
+}
+.capture-remove { margin-top: 8px; }
+.batch-complete {
+  display: flex; flex-wrap: wrap; gap: 12px; align-items: center;
+  justify-content: space-between; margin-top: 16px; padding: 14px 16px;
+  border: 1px solid #bfe3d2; background: #eefaf3; border-radius: 12px;
+  font-size: 13.5px; color: var(--ink-2);
+}
+.batch-complete .row { margin: 0; }
+.report-hint {
+  margin: 0 0 14px; padding: 12px 14px; border-radius: 10px;
+  background: var(--amber-bg, #fdf3e3); color: var(--amber, #8a5a00);
+  font-size: 13.5px;
+}
+.report-hint.ready { background: #eefaf3; color: #146c43; }
+.report-hint a { color: inherit; font-weight: 600; }

@@ -26,6 +26,8 @@ const state = {
   config: null,
   editingIndex: null,
   twin: null,
+  running: false,       // a batch run is in progress
+  batchComplete: false, // last batch finished; offer clear-and-next
 };
 
 const $ = (id) => document.getElementById(id);
@@ -100,6 +102,7 @@ function saveSettings() {
 
 function setStatus(id, message, kind = "") {
   const el = $(id);
+  if (!el) return;
   el.textContent = message;
   el.className = "status " + kind;
 }
@@ -217,9 +220,9 @@ function addCapture(name, dataUrl, width, height, opts = {}) {
     tags: currentTags(), status: "queued", detections: [], annotatedUrl: null,
   };
   state.captures.push(capture);
+  state.batchComplete = false;
   if (opts.render !== false) renderCaptures();
-  const runBtn = document.getElementById("run-all");
-  if (runBtn) runBtn.disabled = state.captures.length === 0;
+  updateCaptureControls();
   return capture;
 }
 
@@ -273,6 +276,10 @@ async function extractVideoFrames(file) {
 }
 
 async function handleFiles(fileList) {
+  if (state.running) {
+    setStatus("run-status", "A batch is processing. Wait for it to finish, then add the next batch.", "error");
+    return;
+  }
   const selected = [...fileList];
   if (!selected.length) return;
   const files = selected.slice(0, MAX_BULK_FILES);
@@ -309,7 +316,7 @@ async function handleFiles(fileList) {
     `${plural(state.captures.length, "capture")} queued.` +
     (notes.length ? ` (${notes.join("; ")}.)` : ""),
     failed ? "error" : "ok");
-  $("run-all").disabled = state.captures.length === 0;
+  updateCaptureControls();
 }
 
 function captureCardHtml(cap) {
@@ -345,13 +352,121 @@ function captureCardHtml(cap) {
         </select>
       </div>
       ${cap.labelsText ? `<div class="tags">Label text: ${esc(cap.labelsText.slice(0, 120))}</div>` : ""}
+      <button class="btn btn-small btn-ghost btn-danger capture-remove" type="button"
+        data-remove-capture="${cap.id}"${state.running || !Audit.can(state.role, "capture") ? " disabled" : ""}>Remove photo</button>
     </div>
   </div>`;
 }
 
 function renderCaptures() {
-  $("capture-list").innerHTML = state.captures.map(captureCardHtml).join("");
-  $("run-all").disabled = state.captures.length === 0;
+  const list = $("capture-list");
+  if (list) {
+    list.innerHTML = state.captures.length
+      ? state.captures.map(captureCardHtml).join("")
+      : '<div class="capture-empty">No captures queued. Add photos above to start a batch.</div>';
+  }
+  updateCaptureControls();
+}
+
+/* Capture lifecycle: clear / new batch / reset. Clearing captures keeps
+   the inventory and review state; reset clears the whole session. */
+function updateCaptureControls() {
+  const canCapture = Audit.can(state.role, "capture");
+  const has = state.captures.length > 0;
+  const set = (id, disabled) => { const el = $(id); if (el) el.disabled = disabled; };
+  set("run-all", !canCapture || !has || state.running);
+  set("clear-captures", !canCapture || !has || state.running);
+  set("new-batch", !canCapture || !has || state.running);
+  set("clear-and-next", !canCapture || state.running);
+  set("load-sample", !canCapture || state.running);
+  const count = $("capture-count");
+  if (count) {
+    const done = state.captures.filter((c) => c.status === "done").length;
+    count.textContent = !has ? "No captures queued."
+      : `${plural(state.captures.length, "capture")} in this batch` +
+        (done ? `, ${done} processed` : "") + ".";
+  }
+  const bar = $("batch-complete");
+  if (bar) bar.classList.toggle("hidden", !(state.batchComplete && has));
+}
+function revokeCaptureUrls(cap) {
+  for (const url of [cap.dataUrl, cap.annotatedUrl]) {
+    if (typeof url === "string" && url.startsWith("blob:")) {
+      try { URL.revokeObjectURL(url); } catch (_) {}
+    }
+  }
+}
+function removeCapture(id) {
+  if (state.running || !Audit.can(state.role, "capture")) return false;
+  const idx = state.captures.findIndex((c) => c.id === Number(id));
+  if (idx < 0) return false;
+  const [removed] = state.captures.splice(idx, 1);
+  revokeCaptureUrls(removed);
+  if (!state.captures.length) state.batchComplete = false;
+  renderCaptures();
+  refreshTwin(); // draft placeholder racks follow the capture queue
+  setStatus("run-status",
+    `Removed ${removed.name}. ${plural(state.captures.length, "capture")} queued. Inventory kept.`, "ok");
+  return true;
+}
+function clearCaptures(opts = {}) {
+  if (state.running || !Audit.can(state.role, "capture")) return false;
+  const n = state.captures.length;
+  for (const cap of state.captures) revokeCaptureUrls(cap);
+  state.captures = [];
+  state.batchComplete = false;
+  const input = $("file-input");
+  if (input) input.value = "";
+  renderCaptures();
+  refreshTwin();
+  if (!opts.quiet) {
+    setStatus("run-status",
+      n ? `Cleared ${plural(n, "capture")}. Inventory and review kept. Add the next batch.` 
+        : "No captures to clear.", "ok");
+  }
+  return true;
+}
+function newBatch() {
+  if (!clearCaptures({ quiet: true })) return false;
+  setStatus("run-status", "New batch. Add photos, then run inventory.", "ok");
+  const card = $("captures-card");
+  if (card?.scrollIntoView) card.scrollIntoView({ behavior: "smooth" });
+  const dz = $("dropzone");
+  if (dz?.focus) dz.focus({ preventScroll: true });
+  return true;
+}
+function resetSession(opts = {}) {
+  if (state.running) return false;
+  if (!opts.force && typeof confirm === "function" &&
+      !confirm("Reset session? Captures, inventory, review, baseline and manual-check data on this device will be cleared. Configuration and role are kept.")) {
+    return false;
+  }
+  for (const cap of state.captures) revokeCaptureUrls(cap);
+  state.captures = [];
+  state.inventory = [];
+  state.baseline = [];
+  state.manual = [];
+  state.includePending = false;
+  state.editingIndex = null;
+  state.batchComplete = false;
+  try { localStorage.removeItem(LS.inventory); } catch (_) {}
+  const setChecked = (id, v) => { const el = $(id); if (el) el.checked = v; };
+  setChecked("include-pending", false);
+  setChecked("twin-draft", false);
+  const filter = $("filter-review");
+  if (filter) filter.value = "";
+  const edit = $("edit-panel");
+  if (edit) edit.classList.add("hidden");
+  setStatus("baseline-status", "No baseline imported.");
+  setStatus("manual-status", "No manual check imported.");
+  setStatus("review-status", "");
+  setStatus("report-status", "");
+  setStatus("project-status", "");
+  renderCaptures();
+  renderInventory();
+  renderBaselineSummaries();
+  setStatus("run-status", "Session reset. Add captures to start a new audit.", "ok");
+  return true;
 }
 document.addEventListener("change", (e) => {
   const el = e.target;
@@ -486,13 +601,17 @@ async function runSelfHosted(capture) {
 }
 
 async function runAll() {
+  if (state.running || !state.captures.length) return;
   saveSettings();
   if (state.engine === "roboflow" && !$("api-key").value.trim()) {
     setStatus("run-status", "Enter a Roboflow API key in step 1, then run inventory.", "error");
     document.getElementById("settings-card").scrollIntoView({ behavior: "smooth" });
     return;
   }
-  $("run-all").disabled = true;
+  state.running = true;
+  state.batchComplete = false;
+  updateCaptureControls();
+  renderCaptures();
   const total = state.captures.length;
   let done = 0, failed = 0;
   for (let i = 0; i < total; i++) {
@@ -568,11 +687,24 @@ async function runAll() {
     updateCaptureCard(capture);
     if ((i + 1) % 10 === 0) renderInventory();
   }
+  state.running = false;
+  state.batchComplete = true;
+  renderCaptures();
   renderInventory();
-  $("run-all").disabled = false;
+  const pending = pendingCount();
+  const barText = $("batch-complete-text");
+  if (barText) {
+    barText.textContent =
+      `${plural(done, "capture")} processed` +
+      (failed ? `, ${failed} failed` : "") +
+      `. ${plural(pending, "item")} pending review. ` +
+      "Clear these captures to load the next batch; inventory is kept.";
+  }
   setStatus("run-status",
     `Complete: ${plural(done, "capture")} processed` +
-    (failed ? `, ${failed} failed` : "") + ".",
+    (failed ? `, ${failed} failed` : "") +
+    `. Next: review & approval (${plural(pending, "item")} pending), ` +
+    "or clear captures and load the next batch.",
     failed ? "error" : "ok");
 }
 
@@ -607,6 +739,77 @@ function auditRecords(includePending = state.includePending) {
     ...deviceRecord(r, i), row: r.row || "",
     rack_height: r.rack_height || 42,
   }));
+}
+
+function reviewCounts() {
+  const counts = { approved: 0, pending: 0, needs_review: 0, rejected: 0 };
+  for (const r of state.inventory) {
+    if (counts[r.review_status] !== undefined) counts[r.review_status]++;
+  }
+  counts.pendingTotal = counts.pending + counts.needs_review;
+  return counts;
+}
+function pendingCount() { return reviewCounts().pendingTotal; }
+function exportFilename(ext) {
+  const d = new Date();
+  const pad = (n) => String(n).padStart(2, "0");
+  const date = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  return `inventory${state.includePending ? "-draft" : ""}-${date}.${ext}`;
+}
+function canExport() {
+  if (!Audit.can(state.role, "export")) return false;
+  if (!reportItems().length) return false;
+  // Final report only after review; pending items need draft mode.
+  if (pendingCount() > 0 && !state.includePending) return false;
+  return true;
+}
+function renderReportState() {
+  const counts = reviewCounts();
+  const items = reportItems().length;
+  const hint = $("report-hint");
+  if (hint) {
+    let text, ready = false;
+    if (!Audit.can(state.role, "export")) {
+      text = "This role cannot export reports. Switch role in the header if required.";
+    } else if (!state.inventory.length) {
+      text = "No inventory yet. Add captures, run inventory, then complete review & approval.";
+    } else if (counts.pendingTotal > 0 && !state.includePending) {
+      text = `${plural(counts.pendingTotal, "item")} pending review. ` +
+        "Complete review & approval (step 4) for the final report, " +
+        "or tick Draft report to export now with pending items marked draft.";
+    } else if (!items) {
+      text = "No approved items yet. Approve items in review & approval (step 4) first.";
+    } else if (state.includePending && counts.pendingTotal > 0) {
+      text = `Draft report: ${plural(items, "item")} including ` +
+        `${plural(counts.pendingTotal, "pending item")}. File is marked draft.`;
+      ready = true;
+    } else {
+      text = `Ready: ${plural(items, "approved item")} in the final report.`;
+      ready = true;
+    }
+    hint.textContent = text;
+    hint.classList.toggle("ready", ready);
+  }
+  const summary = $("report-summary");
+  if (summary) {
+    summary.innerHTML = [
+      `<span class="chip"><strong>${counts.approved}</strong> approved</span>`,
+      `<span class="chip${counts.pendingTotal ? " warn" : ""}"><strong>${counts.pendingTotal}</strong> pending review</span>`,
+      `<span class="chip"><strong>${counts.rejected}</strong> rejected</span>`,
+      `<span class="chip"><strong>${items}</strong> in ${state.includePending ? "draft " : ""}report</span>`,
+    ].join("");
+  }
+  const invPending = $("inventory-pending");
+  if (invPending) {
+    invPending.textContent = counts.pendingTotal
+      ? `${plural(counts.pendingTotal, "item")} pending review`
+      : (counts.approved ? "Review complete" : "");
+  }
+  const enabled = canExport();
+  for (const id of ["export-excel", "export-csv", "export-json"]) {
+    const el = $(id);
+    if (el) el.disabled = !enabled;
+  }
 }
 
 function renderInventory() {
@@ -647,23 +850,24 @@ function renderInventory() {
     byClass[r.class] = (byClass[r.class] || 0) + 1;
     if (r.review_status === "needs_review") review++;
   }
-  const chips = [`<span class="chip"><strong>${state.inventory.length}</strong> items</span>`];
+  const counts = reviewCounts();
+  const chips = [`<span class="chip"><strong>${state.inventory.length}</strong> items</span>`,
+    `<span class="chip"><strong>${counts.approved}</strong> approved</span>`,
+    `<span class="chip${counts.pendingTotal ? " warn" : ""}"><strong>${counts.pendingTotal}</strong> pending</span>`];
   if (review) chips.push(`<span class="chip warn"><strong>${review}</strong> need review</span>`);
   for (const [name, count] of Object.entries(byClass).sort((a, b) => b[1] - a[1])) {
     chips.push(`<span class="chip">${esc(name)}: <strong>${count}</strong></span>`);
   }
   $("summary").innerHTML = chips.join("");
   renderReviewSummary();
+  renderReportState();
   refreshSerialTargets();
   refreshTwin();
 }
 function renderReviewSummary() {
   const el = $("review-summary");
   if (!el) return;
-  const counts = { approved: 0, pending: 0, needs_review: 0, rejected: 0 };
-  for (const r of state.inventory) {
-    if (counts[r.review_status] !== undefined) counts[r.review_status]++;
-  }
+  const counts = reviewCounts();
   el.innerHTML = [
     `<span class="chip"><strong>${counts.approved}</strong> approved (saved)</span>`,
     `<span class="chip"><strong>${counts.pending + counts.needs_review}</strong> pending</span>`,
@@ -1068,7 +1272,19 @@ function download(filename, content, type) {
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 4000);
 }
+function guardExport() {
+  if (canExport()) return true;
+  renderReportState();
+  setStatus("report-status",
+    pendingCount() > 0 && !state.includePending
+      ? `${plural(pendingCount(), "item")} pending review. Complete review & approval, or tick Draft report.`
+      : "Nothing to export yet, or this role cannot export reports.", "error");
+  const card = $("report-card");
+  if (card?.scrollIntoView) card.scrollIntoView({ behavior: "smooth" });
+  return false;
+}
 function exportCsv() {
+  if (!guardExport()) return;
   const cell = (v, key) => {
     const text = key === "ai_confidence" && typeof v === "number"
       ? v.toFixed(2) : String(v ?? "");
@@ -1077,12 +1293,13 @@ function exportCsv() {
   const lines = [DEVICE_HEADERS.map((h) => cell(h)).join(",")].concat(
     deviceRows().map((row) =>
       row.map((v, i) => cell(v, DEVICE_KEYS[i])).join(",")));
-  download(state.includePending ? "inventory-draft.csv" : "inventory.csv",
+  download(exportFilename("csv"),
     lines.join("\n"), "text/csv");
 }
 function exportJson() {
+  if (!guardExport()) return;
   const s = inventorySummary();
-  download(state.includePending ? "inventory-draft.json" : "inventory.json",
+  download(exportFilename("json"),
     JSON.stringify({
     generated_at: new Date().toISOString(),
     summary: { total_items: s.total, needs_review: s.review,
@@ -1259,10 +1476,7 @@ function kpiRows() {
 }
 
 function exportExcel() {
-  if (!Audit.can(state.role, "export")) {
-    setStatus("run-status", "This role cannot export reports.", "error");
-    return;
-  }
+  if (!guardExport()) return;
   const s = inventorySummary();
   const summaryRows = [["Device type", "Count"],
     ...(state.includePending
@@ -1308,12 +1522,17 @@ function exportExcel() {
     ...sheets.map((sheet, i) => [`xl/worksheets/sheet${i + 1}.xml`,
       sheetXml(sheet.rows, sheet.widths, sheet.formats || {})]),
   ];
-  download(state.includePending ? "inventory-draft.xlsx" : "inventory.xlsx",
+  download(exportFilename("xlsx"),
     zipStore(files));
 }
 
 /* ---------------- sample data (clearly labelled) ---------------- */
 function loadSample() {
+  if (state.inventory.some((r) => String(r.site || "").startsWith("SAMPLE"))) {
+    setStatus("run-status",
+      "Sample data is already loaded. Clear inventory or reset session to load it again.", "error");
+    return;
+  }
   // [type, category, confidence, U, heightU, room, rack, vendor, model, serial]
   const sample = [
     ["Rack cabinet", "passive", 0.97, null, 1, "Sample Hall", "A-01", "", "", ""],
@@ -1369,7 +1588,7 @@ function loadSample() {
       addCapture("SAMPLE-rack-" + view + ".jpg", canvas.toDataURL("image/jpeg", 0.9), 480, 640);
     }
   }
-  $("run-all").disabled = false;
+  updateCaptureControls();
   setStatus("run-status", "Sample data loaded. 3 sample captures queued.", "ok");
 }
 
@@ -1382,18 +1601,18 @@ function applyRole() {
     const el = $(id);
     if (el) el.disabled = !Audit.can(role, action);
   };
-  gate("run-all", "capture");
-  gate("load-sample", "capture");
   gate("bulk-approve", "review");
-  gate("export-excel", "export");
-  gate("export-csv", "export");
-  gate("export-json", "export");
+  gate("reset-session", "capture");
+  gate("reset-session-report", "capture");
+  gate("clear-inventory", "review");
+  gate("export-project", "export");
   gate("cfg-save", "configure");
   gate("manual-from-approved", "baseline");
   document.querySelectorAll("#catalogue-table input, #catalogue-table select")
     .forEach((el) => { el.disabled = !Audit.can(role, "configure"); });
   ["cfg-device-prefix", "cfg-asset-pattern", "cfg-naming"]
     .forEach((id) => { $(id).disabled = !Audit.can(role, "configure"); });
+  renderCaptures();
   renderInventory();
 }
 function renderCatalogue() {
@@ -1455,6 +1674,11 @@ function refreshTwin() {
   const racks = Twin3D.layout([...records, ...placeholders],
     state.config?.catalogue);
   state.twin.setData(racks);
+  if (!racks.length) {
+    const details = $("twin-details");
+    if (details) details.innerHTML =
+      "<h3>Details</h3><p class=\"hint\">Select a rack or device in the twin.</p>";
+  }
   const rooms = new Set([...records, ...placeholders].map((r) => r.room || ""));
   setStatus("twin-summary",
     `${plural(rooms.size, "room")}, ${plural(racks.length, "rack")}, ` +
@@ -1623,18 +1847,33 @@ document.addEventListener("DOMContentLoaded", async () => {
   dropzone.addEventListener("drop", (e) => handleFiles(e.dataTransfer.files));
 
   initSources();
+  renderCaptures();
   $("run-all").addEventListener("click", runAll);
+  $("clear-captures").addEventListener("click", () => clearCaptures());
+  $("new-batch").addEventListener("click", newBatch);
+  $("clear-and-next").addEventListener("click", newBatch);
+  $("reset-session").addEventListener("click", () => resetSession());
+  $("reset-session-report").addEventListener("click", () => resetSession());
+  $("capture-list").addEventListener("click", (e) => {
+    const id = e.target.dataset?.removeCapture;
+    if (id !== undefined) removeCapture(Number(id));
+  });
   $("load-sample").addEventListener("click", loadSample);
   $("filter-review").addEventListener("change", renderInventory);
   $("export-excel").addEventListener("click", exportExcel);
   $("export-csv").addEventListener("click", exportCsv);
   $("export-json").addEventListener("click", exportJson);
   $("clear-inventory").addEventListener("click", () => {
-    if (!Audit.can(state.role, "review")) return;
+    if (!Audit.can(state.role, "review") || !state.inventory.length) return;
+    if (typeof confirm === "function" &&
+        !confirm(`Clear inventory? ${plural(state.inventory.length, "item")} and their review state will be removed. Captures are kept.`)) return;
     state.inventory = [];
+    state.editingIndex = null;
+    $("edit-panel").classList.add("hidden");
     persistInventory();
     renderInventory();
     renderBaselineSummaries();
+    setStatus("run-status", "Inventory cleared. Captures kept.", "ok");
   });
   $("inventory-table").addEventListener("click", (e) => {
     if (!Audit.can(state.role, "review")) return;
@@ -1678,7 +1917,9 @@ document.addEventListener("DOMContentLoaded", async () => {
   });
   $("include-pending").addEventListener("change", (e) => {
     state.includePending = e.target.checked;
+    renderReportState();
     renderBaselineSummaries();
+    refreshTwin();
   });
   $("twin-draft").addEventListener("change", refreshTwin);
   document.querySelectorAll("[data-twin-face]").forEach((btn) =>
@@ -1708,7 +1949,8 @@ document.addEventListener("DOMContentLoaded", async () => {
     renderBaselineSummaries();
   });
   $("export-project").addEventListener("click", () => {
-    download("inventory-project.json", JSON.stringify({
+    if (!Audit.can(state.role, "export")) return;
+    download("inventory-project-" + exportFilename("json").slice(10, 20) + ".json", JSON.stringify({
       inventory: state.inventory, baseline: state.baseline,
       manual: state.manual, config: state.config,
     }, null, 2), "application/json");
@@ -2004,5 +2246,7 @@ function initSources() {
 
 /* Test/automation hook (read-mostly handles into app state). */
 window.DCIA = { state, reportItems, auditRecords, discrepancyData,
-  kpiData, exportExcel, refreshTwin, renderInventory,
-  renderBaselineSummaries, importReference, loadSample };
+  kpiData, exportExcel, exportCsv, exportJson, refreshTwin, renderInventory,
+  renderCaptures, renderReportState, reviewCounts, pendingCount, canExport,
+  exportFilename, addCapture, removeCapture, clearCaptures, newBatch,
+  resetSession, renderBaselineSummaries, importReference, loadSample };
