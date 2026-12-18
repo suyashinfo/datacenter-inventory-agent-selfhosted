@@ -137,29 +137,34 @@ clear them before real use.
   misplaced. Remaining taxonomy classes (UPS, optical shelf, storage,
   rectifier, blanking panel, cable manager/tray, KVM, power panel) need
   labelled site photos; they are not detected by the shipped model.
-- **Training data:** 644 human-labelled public images (510 train /
-  134 validation), all CC BY 4.0, no client imagery, no automatic
-  labelling: `acig/rack-scanner` + `sample-qfbjl/rack-analyzer-box`
-  (original 7 classes, same split as before);
-  `yess-workspace-jjb25/smart-estate-hvac` v1 (air_conditioner class
-  only; dust/mould/vent boxes excluded);
-  `LibreYOLO/cables-nl42k` Roboflow-100 (PDU and Batterie classes,
-  PDU boxes area-filtered). HVAC examples are mostly wall/split AC
-  units, not CRAH/CRAC plant.
-- **Metrics (measured on the exact shipped weights, Dec 2026):**
-  validation (134 images, 10 classes) **mAP@50 0.719**, mAP@50-95
-  0.563, precision 0.716, recall 0.758. Per-class AP@50: Firewall
-  0.929, Server 0.928, HVAC unit 0.918, Router 0.908, Network switch
-  0.881, Patch panel 0.800, Empty rack space 0.719, Rack cabinet
-  0.618, PDU 0.319, Battery string 0.168. On the original 38-image
-  validation split the original 7 classes score mAP@50 0.830 (previous
-  7-class model: 0.874; recall improved 0.858 to 0.901). Held-out test
-  (35 images, Rack cabinet + Empty rack space only): mAP@50 0.648.
-  PDU and Battery string are weak and need site imagery. Full detail in
+- **Training data (v3):** 845 train / 134 validation images, human-labelled,
+  no automatic labelling: `acig/rack-scanner` +
+  `sample-qfbjl/rack-analyzer-box` (original 7 classes, same split);
+  `yess-workspace-jjb25/smart-estate-hvac` v1 (air_conditioner only);
+  `LibreYOLO/cables-nl42k` Roboflow-100 full PDU/Batterie pool, cleaned
+  (junk/sliver/scene-sized/nested boxes dropped, no instance caps);
+  plus user-supplied battery/UPS/rack photos manually annotated
+  (Battery string = one rack tier; UPS added as 11th class), with
+  held-out photos excluded from training. Public sources CC BY 4.0.
+  HVAC examples are mostly wall/split AC units, not CRAH/CRAC plant.
+- **Metrics v3 (exact shipped weights, Dec 2026):** validation
+  (134 images, same split as v2) **mAP@50 0.729** (v2: 0.719),
+  mAP@50-95 0.546, precision 0.685, recall 0.797. Per-class AP@50:
+  Server 0.981, Firewall 0.955, Router 0.934, HVAC unit 0.915,
+  Patch panel 0.901, Network switch 0.857, Empty rack space 0.759,
+  Rack cabinet 0.613, PDU 0.215, Battery string 0.162 (UPS has no
+  validation instances; measured on held-out user photos instead).
+  Original 7 classes on the original 38-image split: **0.858**
+  (v2: 0.830). PDU/Battery validation AP remains low because the
+  public validation boxes are inconsistent (unit vs cabinet vs sliver);
+  on held-out user battery-room photos the model now detects Battery
+  string at 0.57-0.68 confidence where v2 scored at most 0.19, and
+  UPS at 0.83-0.94 on training-domain cabinets. Full detail in
   `assets/model/model.json`.
-- **Reproduce:** `selfhosted/prepare_dataset_v2.py` builds the dataset;
-  `selfhosted/train_v2.py` trains (CPU, 60 epochs, ~3 hours);
-  `selfhosted/export_onnx_v2.py` exports ONNX + `model.json`;
+- **Reproduce:** `selfhosted/prepare_dataset_v3.py` builds the dataset;
+  `selfhosted/train_v3.py` trains (CPU, 45 epochs, warm-started from v2;
+  `resume_v3.py` resumes after interruption);
+  `selfhosted/export_onnx_v3.py` exports ONNX + `model.json`;
   `selfhosted/verify_onnx.py` checks the ONNX file with onnxruntime.
 - **Licences:** Ultralytics YOLO is **AGPL-3.0**; the trained weights and
   this tool's use of them must comply with AGPL-3.0 (or an Ultralytics
@@ -233,7 +238,7 @@ not a substitute for a surveyed rack elevation.
 
 ## Training roadmap
 
-The shipped model covers 10 classes from public data. To reach
+The shipped model covers 11 classes. To reach
 commercial-grade accuracy on real sites:
 
 1. **Collect site imagery** — front/back of representative racks (transport,

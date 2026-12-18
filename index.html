@@ -89,7 +89,7 @@
       <div class="engine-card">
         <div class="engine-head"><span class="dot"></span> Detection engine</div>
         <div class="engine-name" id="engine-name">Built-in model</div>
-        <div class="engine-meta" id="engine-meta">10 classes</div>
+        <div class="engine-meta" id="engine-meta">11 classes</div>
       </div>
       <p class="sidebar-note" id="sidebar-note">Model included with the application.</p>
     </div>
@@ -132,7 +132,7 @@
             <span id="model-status" class="status" role="status">Model loads on first run.</span>
           </div>
           <div class="progress hidden" id="model-progress"><div class="progress-bar" id="model-progress-bar"></div></div>
-          <p class="hint">Classes: Server, Network switch, Router, Firewall, Patch panel, Rack cabinet, Empty rack space, HVAC unit, PDU, Battery string.</p>
+          <p class="hint">Classes: Server, Network switch, Router, Firewall, Patch panel, Rack cabinet, Empty rack space, HVAC unit, PDU, Battery string, UPS.</p>
         </div>
         <div id="engine-roboflow" class="hidden">
         <div class="grid grid-3">
@@ -160,7 +160,7 @@
           <span class="step">2</span>
           <div>
             <h2>Tag &amp; upload captures</h2>
-            <p class="hint">Set the location tags, then add photos or a walkthrough video. Change the tags between uploads to tag each rack or view correctly.</p>
+            <p class="hint">Set the location tags, then add photos or a walkthrough video. View is a tag only: detection checks every equipment type on every photo, mixed photos included.</p>
           </div>
         </div>
         <div class="grid grid-5">
@@ -170,6 +170,7 @@
           <label>Rack ID <input type="text" id="tag-rack" placeholder="A-01"></label>
           <label>View
             <select id="tag-view">
+              <option value="mixed" selected>Mixed</option>
               <option value="front">Rack front</option>
               <option value="back">Rack back</option>
               <option value="hvac">HVAC</option>
